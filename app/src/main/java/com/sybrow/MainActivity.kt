@@ -7,6 +7,7 @@ import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.res.ColorStateList
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -15,12 +16,19 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.hardware.Camera
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -28,12 +36,13 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.util.Patterns
 import android.view.MotionEvent
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.media.ImageReader
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
@@ -53,9 +62,12 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.TextView
+import android.widget.PopupWindow
+import android.widget.ScrollView
 import android.widget.Toast
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.RippleDrawable
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.PlanarYUVLuminanceSource
@@ -85,8 +97,17 @@ data class BrowserTab(
     var desktop: Boolean = false,
     var reader: Boolean = false,
     var hasVideo: Boolean = false,
-    var errorShownFor: String = ""
+    var errorShownFor: String = "",
+    val mediaUrls: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
 )
+
+private data class SheetRow(
+    val label: String,
+    val divider: Boolean = false,
+    val action: () -> Unit = {}
+)
+
+private data class SheetColors(val fg: Int, val bg: Int, val border: Int)
 
 data class VInfo(
     var name: String,
@@ -162,9 +183,17 @@ open class MainActivity : Activity() {
     private var suggestRunnable: Runnable? = null
 
     // Pindai QR
-    private var qrCamera: Camera? = null
+    private var qrDevice: CameraDevice? = null
+    private var qrSession: CameraCaptureSession? = null
+    private var qrReader: ImageReader? = null
+    private var qrThread: HandlerThread? = null
+    private var qrBgHandler: Handler? = null
     private var qrDecoding = false
     private var qrDialog: AlertDialog? = null
+
+    // Bottom sheet (menu/dialog daftar gaya aplikasi)
+    private var sheetPopup: PopupWindow? = null
+    private var webViewFailWarned = false
 
     open fun isPrivMode(): Boolean = false
     private fun privMode(): Boolean = isPrivMode()
@@ -213,6 +242,7 @@ open class MainActivity : Activity() {
         if (security != null && !security.onboardDone() && !security.hasPin) {
             security.onboarding { reloadDashboardIfVisible() }
         }
+        maybeWarnWebView()
 
         if (!privMode()) {
             UpdateKit.check(this, manual = false)
@@ -234,7 +264,7 @@ open class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (!inPip) currentTab()?.webView?.onResume()
-        sec?.externalOpen = fileCallback != null || qrCamera != null
+        sec?.externalOpen = fileCallback != null || qrDevice != null
         sec?.onResume()
     }
 
@@ -252,6 +282,7 @@ open class MainActivity : Activity() {
 
     override fun onDestroy() {
         sec?.onDestroy()
+        dismissSheet()
         PipKit.unregister(this)
         releaseQrCamera()
         qrDialog?.dismiss()
@@ -270,6 +301,10 @@ open class MainActivity : Activity() {
         val security = sec
         if (security != null && security.isLocked) {
             moveTaskToBack(true)
+            return
+        }
+        if (sheetPopup?.isShowing == true) {
+            dismissSheet()
             return
         }
         if (panicOverlay != null) {
@@ -318,6 +353,7 @@ open class MainActivity : Activity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPip = isInPictureInPictureMode
         binding.topBar.visibility = if (inPip) View.GONE else View.VISIBLE
+        binding.bottomBar.visibility = if (inPip) View.GONE else View.VISIBLE
         binding.suggestBox.visibility = View.GONE
         if (inPip) {
             hideKeyboard()
@@ -443,16 +479,211 @@ open class MainActivity : Activity() {
 
     private fun applyDark() {
         val dark = store.dark
-        val topBg = if (dark) Color.parseColor("#181B21") else Color.parseColor("#EEF1F6")
         val fg = if (dark) Color.parseColor("#EDEFF3") else Color.parseColor("#1B1F27")
-        val rootBg = if (dark) Color.parseColor("#0F1115") else Color.parseColor("#F4F6FA")
-        binding.root.setBackgroundColor(rootBg)
-        binding.topBar.setBackgroundColor(topBg)
-        binding.suggestBox.setBackgroundColor(topBg)
+        val accent = Color.parseColor("#4F6BED")
+        val card = if (dark) Color.parseColor("#1C2230") else Color.WHITE
+        val border = if (dark) Color.parseColor("#2B3247") else Color.parseColor("#DFE6F2")
+        val gradColors = if (dark) {
+            intArrayOf(Color.parseColor("#0F1115"), Color.parseColor("#161B26"))
+        } else {
+            intArrayOf(Color.parseColor("#F4F6FA"), Color.parseColor("#E3EAF6"))
+        }
+        binding.root.background =
+            GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, gradColors)
+        binding.mainCol.setBackgroundColor(Color.TRANSPARENT)
+        binding.topBar.setBackgroundColor(Color.TRANSPARENT)
+        binding.addressPill.background = pillBg(card, border)
+        binding.bottomBar.background = pillBg(card, border)
+        binding.suggestBox.background = cardBg(card, border, dp(20).toFloat())
         binding.etUrl.setTextColor(fg)
-        binding.etUrl.setHintTextColor(Color.parseColor("#9AA1AD"))
-        binding.btnTabs.setTextColor(fg)
-        binding.btnTabs.textSize = 13f
+        binding.etUrl.setHintTextColor(if (dark) Color.parseColor("#8B93A7") else Color.parseColor("#9AA1AD"))
+        binding.btnTabs.background = pillBg(accent, accent)
+        binding.btnTabs.setTextColor(Color.WHITE)
+        tintIcon(binding.btnSearch, fg)
+        tintIcon(binding.btnHome, fg)
+        tintIcon(binding.btnBack, fg)
+        tintIcon(binding.btnFwd, fg)
+        tintIcon(binding.btnMenu, fg)
+        tintIcon(binding.btnPanic, Color.parseColor("#E5484D"))
+        binding.lblBack.setTextColor(fg)
+        binding.lblFwd.setTextColor(fg)
+        binding.lblHome.setTextColor(fg)
+        binding.lblTabs.setTextColor(fg)
+        binding.lblMenu.setTextColor(fg)
+        // Bilah status/navigasi mengikuti tema aplikasi.
+        try {
+            window.statusBarColor = gradColors[0]
+            window.navigationBarColor = gradColors[gradColors.lastIndex]
+            @Suppress("DEPRECATION")
+            val flags = window.decorView.systemUiVisibility
+            window.decorView.systemUiVisibility = if (dark) {
+                flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+            } else {
+                flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun pillBg(fill: Int, stroke: Int): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(999).toFloat()
+        setColor(fill)
+        setStroke(dp(1), stroke)
+    }
+
+    private fun cardBg(fill: Int, stroke: Int, radiusPx: Float): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx
+            setColor(fill)
+            setStroke(dp(1), stroke)
+        }
+
+    private fun tintIcon(iv: ImageView, color: Int) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            iv.imageTintList = ColorStateList.valueOf(color)
+        } else {
+            @Suppress("DEPRECATION") iv.setColorFilter(color)
+        }
+    }
+
+    private fun styleDialog(d: AlertDialog) {
+        // Sengaja tidak mengganti background dialog: background drawable custom
+        // yang tidak sewarna dengan tema dialog platform membuat teks dialog
+        // tak terlihat (putih di atas putih) di perangkat dengan tema gelap.
+        // Biarkan tema platform mengelola background + warna teks bersama-sama.
+        @Suppress("UNUSED_PARAMETER")
+        val unused = d
+    }
+
+    // ------------------------------------------------------------------ sheet
+
+    private fun sheetColors(): SheetColors {
+        val ta = theme.obtainStyledAttributes(
+            intArrayOf(
+                android.R.attr.textColorPrimary,
+                android.R.attr.windowBackground
+            )
+        )
+        val primary = ta.getColor(0, Color.TRANSPARENT)
+        val winBg = ta.getColor(1, Color.WHITE)
+        ta.recycle()
+        fun lum(c: Int): Double =
+            0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+        var fg = primary
+        var bg = winBg
+        if (Color.alpha(fg) < 128) {
+            fg = if (lum(bg) < 128) Color.WHITE else Color.parseColor("#1B1F27")
+        }
+        // Pastikan latar tidak se-tone dengan teks (windowBackground bisa gagal resolve).
+        if ((lum(fg) < 128) == (lum(bg) < 128)) {
+            bg = if (lum(fg) < 128) Color.parseColor("#F4F6FA") else Color.parseColor("#171A21")
+        }
+        val border = Color.argb(31, Color.red(fg), Color.green(fg), Color.blue(fg))
+        return SheetColors(fg, bg, border)
+    }
+
+    private fun sheetBg(color: Int): GradientDrawable {
+        val r = dp(28).toFloat()
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            setColor(color)
+        }
+    }
+
+    private fun rippleRow(color: Int): RippleDrawable =
+        RippleDrawable(ColorStateList.valueOf(color), null, null)
+
+    private fun dismissSheet() {
+        try {
+            sheetPopup?.dismiss()
+        } catch (_: Exception) {
+        }
+        sheetPopup = null
+    }
+
+    private fun showSheet(
+        title: String,
+        rows: List<SheetRow>,
+        bodyText: String? = null
+    ) {
+        dismissSheet()
+        val colors = sheetColors()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = sheetBg(colors.bg)
+            setPadding(dp(6), dp(10), dp(6), dp(14))
+        }
+        if (title.isNotBlank()) {
+            root.addView(TextView(this).apply {
+                text = title
+                textSize = 19f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(colors.fg)
+                setPadding(dp(16), dp(8), dp(16), dp(10))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+        }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (!bodyText.isNullOrBlank()) {
+            list.addView(TextView(this).apply {
+                text = bodyText
+                textSize = 14f
+                setTextColor(colors.fg)
+                setPadding(dp(16), dp(6), dp(16), dp(12))
+            })
+        }
+        for (row in rows) {
+            if (row.divider) {
+                val div = View(this).apply { setBackgroundColor(colors.border) }
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+                )
+                lp.setMargins(dp(16), dp(6), dp(16), dp(6))
+                list.addView(div, lp)
+                continue
+            }
+            val tv = TextView(this).apply {
+                text = row.label
+                textSize = 15f
+                setTextColor(colors.fg)
+                setPadding(dp(16), dp(13), dp(16), dp(13))
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                background = rippleRow(colors.border)
+            }
+            tv.setOnClickListener {
+                dismissSheet()
+                row.action()
+            }
+            list.addView(tv)
+        }
+        val scroll = ScrollView(this).apply { addView(list) }
+        root.addView(scroll)
+        val popupHeight = if (rows.size > 12) {
+            (resources.displayMetrics.heightPixels * 0.88).toInt()
+        } else {
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        }
+        val popup = PopupWindow(
+            root, ViewGroup.LayoutParams.MATCH_PARENT, popupHeight, true
+        )
+        popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        popup.isOutsideTouchable = true
+        popup.isFocusable = true
+        try {
+            popup.elevation = dp(8).toFloat()
+        } catch (_: Exception) {
+        }
+        sheetPopup = popup
+        popup.showAtLocation(
+            binding.root,
+            android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL,
+            0, 0
+        )
     }
 
     private fun applyWebPrefs(wv: WebView) {
@@ -512,6 +743,26 @@ open class MainActivity : Activity() {
         binding.btnTabs.setOnClickListener { showTabsDialog() }
         binding.btnMenu.setOnClickListener { anchor -> showOverflowMenu(anchor) }
         binding.btnPanic.setOnClickListener { panic() }
+        binding.btnBack.setOnClickListener {
+            val wv = currentTab()?.webView
+            if (wv != null && wv.canGoBack()) wv.goBack()
+        }
+        binding.btnFwd.setOnClickListener {
+            val wv = currentTab()?.webView
+            if (wv != null && wv.canGoForward()) wv.goForward()
+        }
+        binding.btnSearch.setOnClickListener {
+            binding.etUrl.requestFocus()
+            binding.etUrl.selectAll()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.showSoftInput(binding.etUrl, InputMethodManager.SHOW_IMPLICIT)
+        }
+        // Ketukan pada label di bawah ikon diteruskan ke tombolnya.
+        binding.navBack.setOnClickListener { binding.btnBack.performClick() }
+        binding.navFwd.setOnClickListener { binding.btnFwd.performClick() }
+        binding.navHome.setOnClickListener { binding.btnHome.performClick() }
+        binding.navTabs.setOnClickListener { binding.btnTabs.performClick() }
+        binding.navMenu.setOnClickListener { binding.btnMenu.performClick() }
         updatePanicButton()
     }
 
@@ -534,6 +785,13 @@ open class MainActivity : Activity() {
         binding.progressBar.progress = tab.progress
         binding.progressBar.visibility = if (tab.loading) View.VISIBLE else View.GONE
         binding.btnTabs.text = tabs.size.toString()
+        val wv = tab.webView
+        val canBack = wv.canGoBack()
+        val canFwd = wv.canGoForward()
+        binding.btnBack.isEnabled = canBack
+        binding.btnFwd.isEnabled = canFwd
+        binding.btnBack.alpha = if (canBack) 1f else 0.35f
+        binding.btnFwd.alpha = if (canFwd) 1f else 0.35f
     }
 
     private fun hideKeyboard() {
@@ -551,7 +809,31 @@ open class MainActivity : Activity() {
             launchPrivate(url)
             return null
         }
-        val wv = WebView(this)
+        val wv = try {
+            WebView(this)
+        } catch (t: Throwable) {
+            // Provider WebView rusak/ABI salah: jangan crash-loop, jelaskan saja.
+            if (!webViewFailWarned) {
+                webViewFailWarned = true
+                val reason = generateSequence(t as Throwable?) { it.cause }
+                    .mapNotNull { it.message }.firstOrNull() ?: t.toString()
+                binding.root.post {
+                    if (!isFinishing && !isDestroyed) {
+                        showDialog(
+                            AlertDialog.Builder(this)
+                                .setTitle("WebView tidak dapat dimuat")
+                                .setMessage(
+                                    "Mesin WebView perangkat gagal dimuat:\n\n$reason\n\n" +
+                                        "Periksa WebView Implementation di Opsi Pengembang, " +
+                                        "atau pasang ulang WebView dengan varian arm64-v8a."
+                                )
+                                .setPositiveButton("Tutup", null)
+                        )
+                    }
+                }
+            }
+            return null
+        }
         val tab = BrowserTab(webView = wv, isPrivate = private, url = url)
         wv.settings.apply {
             javaScriptEnabled = true
@@ -587,6 +869,16 @@ open class MainActivity : Activity() {
                     AdBlock.isAd(uri.toString())
                 ) {
                     return AdBlock.emptyResponse()
+                }
+                // Tangkap URL media langsung (mp4/m3u8/webm) untuk Pindai Video.
+                val pathLower = uri.path?.lowercase() ?: ""
+                if (pathLower.endsWith(".mp4") || pathLower.endsWith(".webm") ||
+                    pathLower.endsWith(".m3u8") || pathLower.endsWith(".mov") ||
+                    pathLower.endsWith(".mkv")
+                ) {
+                    synchronized(tab.mediaUrls) {
+                        if (tab.mediaUrls.size < 24) tab.mediaUrls.add(uri.toString())
+                    }
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -812,7 +1104,7 @@ open class MainActivity : Activity() {
                     .setMessage("Situs ${origin ?: ""} meminta akses lokasi.")
                     .setPositiveButton("Izinkan") { _, _ -> callback.invoke(origin, true, false) }
                     .setNegativeButton("Tolak") { _, _ -> callback.invoke(origin, false, false) }
-                    .show()
+                    .show().also { styleDialog(it) }
             }
         }
 
@@ -859,19 +1151,23 @@ open class MainActivity : Activity() {
     }
 
     private fun mountTab(tab: BrowserTab) {
+        val mp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
         if (splitOn && tab === splitRightFilled) {
             paneRight?.apply {
                 removeAllViews()
-                addView(tab.webView)
+                addView(tab.webView, mp)
             }
         } else if (splitOn && tab === splitLeftFilled) {
             paneLeft?.apply {
                 removeAllViews()
-                addView(tab.webView)
+                addView(tab.webView, mp)
             }
         } else if (!splitOn) {
             binding.webContainer.removeAllViews()
-            binding.webContainer.addView(tab.webView)
+            binding.webContainer.addView(tab.webView, mp)
         }
     }
 
@@ -893,7 +1189,13 @@ open class MainActivity : Activity() {
                 splitLeftFilled = tab
                 paneLeft?.apply {
                     removeAllViews()
-                    addView(tab.webView)
+                    addView(
+                        tab.webView,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
                 }
             }
             updatePaneStrokes()
@@ -909,7 +1211,13 @@ open class MainActivity : Activity() {
         paneRight?.apply {
             val t = splitRightFilled ?: return
             removeAllViews()
-            addView(t.webView)
+            addView(
+                t.webView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
         }
     }
 
@@ -1136,12 +1444,9 @@ open class MainActivity : Activity() {
             toast("Belum ada data.")
             return
         }
-        val items = list.map { it.second }.toTypedArray()
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle("Unduhan")
-                .setItems(items) { _, which -> openDownloaded(list[which].first) }
-                .setPositiveButton("Tutup", null)
+        showSheet(
+            "Unduhan",
+            list.map { SheetRow(it.second) { openDownloaded(it.first) } }
         )
     }
 
@@ -1163,56 +1468,42 @@ open class MainActivity : Activity() {
     // ------------------------------------------------------------------ menu
 
     private fun showOverflowMenu(anchor: View) {
-        val popup = PopupMenu(this, anchor)
+        // Dialog daftar (bisa di-scroll) — bukan PopupMenu 20 item yang item
+        // bawahnya tersembunyi di layar kecil.
+        @Suppress("UNUSED_PARAMETER")
+        val unusedAnchor = anchor
         val bookmarked = currentTab()?.let { store.isBookmarked(it.url) } ?: false
         val tab = currentTab()
-        popup.menu.add(0, 1, 0, "Muat Ulang")
-        popup.menu.add(0, 2, 0, "Beranda")
-        popup.menu.add(0, 3, 0, "Tab Baru")
-        if (!privMode()) popup.menu.add(0, 4, 0, "Jendela Privat Baru")
-        popup.menu.add(0, 5, 0, if (bookmarked) "Hapus Bookmark" else "Bookmark")
-        popup.menu.add(0, 6, 0, "Riwayat")
-        popup.menu.add(0, 7, 0, "Unduhan")
-        popup.menu.add(0, 8, 0, "Cari di Halaman")
-        popup.menu.add(0, 9, 0, if (tab?.desktop == true) "● Mode Desktop" else "Mode Desktop")
-        popup.menu.add(0, 10, 0, "Mode Baca")
-        popup.menu.add(0, 11, 0, if (splitOn) "● Split (tutup)" else "Split")
-        popup.menu.add(0, 12, 0, "Mode PiP")
-        popup.menu.add(0, 13, 0, "Pindai QR")
-        popup.menu.add(0, 14, 0, "Pindai Video")
-        popup.menu.add(0, 15, 0, "Folder Video")
-        popup.menu.add(0, 16, 0, "Buat Pintasan")
-        popup.menu.add(0, 17, 0, "Bagikan")
-        popup.menu.add(0, 18, 0, "Pengaturan")
-        popup.menu.add(0, 19, 0, "Tentang")
-        popup.menu.add(0, 20, 0, "Keluar")
-
-        popup.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                1 -> reloadOrStop()
-                2 -> currentTab()?.webView?.loadUrl(HOME_URL)
-                3 -> newTab(HOME_URL, isPrivate = privMode(), select = true)
-                4 -> launchPrivate(null)
-                5 -> toggleBookmark()
-                6 -> currentTab()?.webView?.loadUrl("https://dashboard.local/history")
-                7 -> showDownloads()
-                8 -> showFind()
-                9 -> toggleDesktop()
-                10 -> readerToggle()
-                11 -> if (splitOn) exitSplit() else enterSplit()
-                12 -> enterPip()
-                13 -> startQr()
-                14 -> scanVideosPage()
-                15 -> pickFolder()
-                16 -> makeShortcut()
-                17 -> currentTab()?.let { shareText(it.title, it.url) }
-                18 -> showSettings()
-                19 -> showAbout()
-                20 -> confirmExit()
-            }
-            true
+        val items = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+        fun add(label: String, action: () -> Unit) {
+            items.add(label); actions.add(action)
         }
-        popup.show()
+        add("Muat Ulang") { reloadOrStop() }
+        add("Beranda") { currentTab()?.webView?.loadUrl(HOME_URL) }
+        add("Tab Baru") { newTab(HOME_URL, isPrivate = privMode(), select = true) }
+        if (!privMode()) add("Jendela Privat Baru") { launchPrivate(null) }
+        add(if (bookmarked) "Hapus Bookmark" else "Bookmark") { toggleBookmark() }
+        add("Riwayat") { currentTab()?.webView?.loadUrl("https://dashboard.local/history") }
+        add("Unduhan") { showDownloads() }
+        add("Cari di Halaman") { showFind() }
+        add(if (tab?.desktop == true) "● Mode Desktop" else "Mode Desktop") { toggleDesktop() }
+        add("Mode Baca") { readerToggle() }
+        add(if (splitOn) "● Split (tutup)" else "Split") { if (splitOn) exitSplit() else enterSplit() }
+        add("Mode PiP") { binding.root.postDelayed({ enterPip() }, 250) }
+        add("Pindai QR") { startQr() }
+        add("Pindai Video") { scanVideosPage() }
+        add("Folder Video") { pickFolder() }
+        add("Buat Pintasan") { makeShortcut() }
+        add("Bagikan") { currentTab()?.let { shareText(it.title, it.url) } }
+        add("Pengaturan") { showSettings() }
+        add("Tentang") { showAbout() }
+        add("Keluar") { confirmExit() }
+
+        showSheet(
+            "Menu",
+            items.mapIndexed { i, label -> SheetRow(label) { actions[i]() } }
+        )
     }
 
     private fun reloadOrStop() {
@@ -1244,8 +1535,10 @@ open class MainActivity : Activity() {
     // ------------------------------------------------------------------ dialog umum
 
     private fun showDialog(builder: AlertDialog.Builder): AlertDialog {
+        dismissSheet()
         openDialog?.dismiss()
         val d = builder.show()
+        styleDialog(d)
         openDialog = d
         return d
     }
@@ -1301,20 +1594,19 @@ open class MainActivity : Activity() {
     // ------------------------------------------------------------------ tab dialog
 
     private fun showTabsDialog() {
-        val labels = tabs.mapIndexed { idx, t ->
+        val rows = mutableListOf<SheetRow>()
+        tabs.forEachIndexed { idx, t ->
             val prefix = if (t.isPrivate) "[Privat] " else ""
             val activeMark = if (idx == activeTabIndex) "● " else ""
-            "$activeMark$prefix${t.title.take(36)}"
-        }.toTypedArray()
-        val builder = AlertDialog.Builder(this)
-            .setTitle("Tab (${tabs.size})")
-            .setItems(labels) { _, which -> switchToTab(which) }
-            .setPositiveButton("+ Tab Baru") { _, _ -> newTab(HOME_URL, isPrivate = privMode(), select = true) }
-            .setNegativeButton("Tutup Tab Ini") { _, _ -> closeTab(activeTabIndex) }
-        if (!privMode()) {
-            builder.setNeutralButton("+ Privat") { _, _ -> launchPrivate(null) }
+            rows.add(SheetRow("$activeMark$prefix${t.title.take(36)}") { switchToTab(idx) })
         }
-        showDialog(builder)
+        rows.add(SheetRow("", divider = true))
+        rows.add(SheetRow("+ Tab Baru") { newTab(HOME_URL, isPrivate = privMode(), select = true) })
+        if (!privMode()) {
+            rows.add(SheetRow("+ Privat") { launchPrivate(null) })
+        }
+        rows.add(SheetRow("Tutup Tab Ini") { closeTab(activeTabIndex) })
+        showSheet("Tab (${tabs.size})", rows)
     }
 
     // ------------------------------------------------------------------ bookmark
@@ -1343,15 +1635,14 @@ open class MainActivity : Activity() {
             toast("Belum ada data.")
             return
         }
-        val items = store.bookmarks.map { "${it.title.take(36)}\n${it.url}" }.toTypedArray()
         val snapshot = store.bookmarks.toList()
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle("Bookmark")
-                .setItems(items) { _, which ->
-                    currentTab()?.webView?.loadUrl(snapshot[which].url)
+        showSheet(
+            "Bookmark",
+            snapshot.map { bm ->
+                SheetRow("${bm.title.take(36)}\n${bm.url}") {
+                    currentTab()?.webView?.loadUrl(bm.url)
                 }
-                .setPositiveButton("Tutup", null)
+            }
         )
     }
 
@@ -1403,6 +1694,7 @@ open class MainActivity : Activity() {
         dialog.setOnDismissListener { if (findDialog === dialog) closeFindSilently() }
         findDialog = dialog
         dialog.show()
+        styleDialog(dialog)
         field.requestFocus()
     }
 
@@ -1670,10 +1962,9 @@ open class MainActivity : Activity() {
             }
             else -> return false
         }
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle(extra.take(60))
-                .setItems(items.toTypedArray()) { _, which -> actions[which]() }
+        showSheet(
+            extra.take(48),
+            items.mapIndexed { i, label -> SheetRow(label) { actions[i]() } }
         )
         return true
     }
@@ -1763,16 +2054,20 @@ open class MainActivity : Activity() {
             toast("Buka sebuah halaman dulu")
             return
         }
-        val js = """(function(){var out=[];function add(u){if(u&&out.indexOf(u)<0)out.push(u)}document.querySelectorAll('video').forEach(function(v){add(v.currentSrc);add(v.src);v.querySelectorAll('source').forEach(function(s){add(s.src)})});try{performance.getEntriesByType('resource').forEach(function(e){var u=e.name;if(/\.(mp4|webm|m3u8|mov)(\?|$)/i.test(u))add(u)})}catch(e){}return JSON.stringify(out);})()"""
+        val js = """(function(){var out=[];function add(u){if(u&&u.indexOf('blob:')!==0&&u.indexOf('data:')!==0&&out.indexOf(u)<0)out.push(u)}document.querySelectorAll('video').forEach(function(v){add(v.currentSrc);add(v.src);v.querySelectorAll('source').forEach(function(s){add(s.src)})});try{performance.getEntriesByType('resource').forEach(function(e){var u=e.name;if(/\.(mp4|webm|m3u8|mov)(\?|$)/i.test(u))add(u)})}catch(e){}return JSON.stringify(out);})()"""
         tab.webView.evaluateJavascript(js) { r ->
             val urls = mutableListOf<String>()
+            // Gabung hasil JS dengan URL media yang tertangkap dari jaringan.
+            synchronized(tab.mediaUrls) { urls.addAll(tab.mediaUrls) }
             try {
                 val clean = r?.trim()?.trim('"')?.replace("\\\"", "\"") ?: ""
                 if (clean.startsWith("[") ) {
                     val arr = JSONArray(clean)
                     for (i in 0 until arr.length()) {
                         val u = arr.optString(i)
-                        if (u.isNotBlank()) urls.add(u)
+                        if (u.isNotBlank() && !u.startsWith("blob:") && !u.startsWith("data:") &&
+                            !urls.contains(u)
+                        ) urls.add(u)
                     }
                 }
             } catch (_: Exception) {
@@ -1918,7 +2213,7 @@ open class MainActivity : Activity() {
 
     private fun showQrDialog() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val surface = SurfaceView(this).apply {
+        val surface = TextureView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(320)
             )
@@ -1936,74 +2231,207 @@ open class MainActivity : Activity() {
             .setNegativeButton("Batal") { _, _ -> releaseQrCamera() }
             .create()
         qrDialog = dialog
-        surface.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                openQrCamera(holder)
+        surface.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                openQrCamera(surface)
             }
 
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {}
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                 releaseQrCamera()
+                return true
             }
-        })
+
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+        }
         dialog.setOnDismissListener { releaseQrCamera() }
         dialog.show()
+        styleDialog(dialog)
     }
 
-    @Suppress("DEPRECATION")
-    private fun openQrCamera(holder: SurfaceHolder) {
+    private fun openQrCamera(textureView: TextureView) {
         try {
-            val cam = Camera.open()
-            qrCamera = cam
-            cam.setDisplayOrientation(90)
-            cam.setPreviewDisplay(holder)
-            cam.setPreviewCallback { data, camera ->
-                if (data == null || qrDecoding) return@setPreviewCallback
-                val size = camera.parameters.previewSize ?: return@setPreviewCallback
-                qrDecoding = true
-                val copy = data.copyOf()
-                val w = size.width
-                val h = size.height
-                thread {
+            val manager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val camId = manager.cameraIdList.firstOrNull { id ->
+                try {
+                    manager.getCameraCharacteristics(id)
+                        .get(CameraCharacteristics.LENS_FACING) ==
+                        CameraCharacteristics.LENS_FACING_BACK
+                } catch (_: Exception) {
+                    false
+                }
+            } ?: manager.cameraIdList.firstOrNull() ?: run {
+                toastQrFail()
+                return
+            }
+            val chars = manager.getCameraCharacteristics(camId)
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?: run {
+                    toastQrFail()
+                    return
+                }
+            val sizes = map.getOutputSizes(ImageFormat.YUV_420_888)?.toList() ?: run {
+                toastQrFail()
+                return
+            }
+            val size = sizes.filter { it.width in 320..1280 && it.height in 240..960 }
+                .maxByOrNull { it.width * it.height } ?: sizes.first()
+            val reader = ImageReader.newInstance(
+                size.width, size.height, ImageFormat.YUV_420_888, 2
+            )
+            qrReader = reader
+            val thread = HandlerThread("qr-cam").apply { start() }
+            qrThread = thread
+            val handler = Handler(thread.looper)
+            qrBgHandler = handler
+            reader.setOnImageAvailableListener({ r ->
+                val image = try {
+                    r.acquireLatestImage()
+                } catch (_: Exception) {
+                    null
+                } ?: return@setOnImageAvailableListener
+                try {
+                    decodeQrImage(image)
+                } catch (_: Exception) {
+                } finally {
+                    image.close()
+                }
+            }, handler)
+            val st = textureView.surfaceTexture ?: run {
+                toastQrFail()
+                return
+            }
+            st.setDefaultBufferSize(size.width, size.height)
+            val previewSurface = Surface(st)
+            manager.openCamera(camId, object : CameraDevice.StateCallback() {
+                override fun onOpened(device: CameraDevice) {
+                    qrDevice = device
                     try {
-                        val source = PlanarYUVLuminanceSource(copy, w, h, 0, 0, w, h, false)
-                        val bitmap = BinaryBitmap(HybridBinarizer(source))
-                        val hints = mapOf(DecodeHintType.TRY_HARDER to true)
-                        val result = QRCodeReader().decode(bitmap, hints)
-                        val text = result.text ?: ""
-                        if (text.isNotBlank()) {
-                            runOnUiThread {
-                                qrDecoding = false
-                                releaseQrCamera()
-                                qrDialog?.dismiss()
-                                handleQrResult(text)
-                            }
-                        } else {
-                            qrDecoding = false
-                        }
+                        @Suppress("DEPRECATION")
+                        device.createCaptureSession(
+                            listOf(previewSurface, reader.surface),
+                            object : CameraCaptureSession.StateCallback() {
+                                override fun onConfigured(session: CameraCaptureSession) {
+                                    qrSession = session
+                                    try {
+                                        val req = device.createCaptureRequest(
+                                            CameraDevice.TEMPLATE_PREVIEW
+                                        ).apply {
+                                            addTarget(previewSurface)
+                                            addTarget(reader.surface)
+                                            set(
+                                                CaptureRequest.CONTROL_AF_MODE,
+                                                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                                            )
+                                        }
+                                        session.setRepeatingRequest(req.build(), null, handler)
+                                    } catch (_: Exception) {
+                                        toastQrFail()
+                                    }
+                                }
+
+                                override fun onConfigureFailed(session: CameraCaptureSession) {
+                                    toastQrFail()
+                                }
+                            }, handler
+                        )
                     } catch (_: Exception) {
-                        qrDecoding = false
+                        toastQrFail()
                     }
                 }
-            }
-            cam.startPreview()
+
+                override fun onDisconnected(device: CameraDevice) {
+                    device.close()
+                    if (qrDevice === device) qrDevice = null
+                }
+
+                override fun onError(device: CameraDevice, error: Int) {
+                    device.close()
+                    if (qrDevice === device) qrDevice = null
+                    toastQrFail()
+                }
+            }, handler)
         } catch (_: Exception) {
-            toast("Kamera tidak bisa dibuka")
-            qrDialog?.dismiss()
+            toastQrFail()
         }
     }
 
-    @Suppress("DEPRECATION")
+    private fun decodeQrImage(image: android.media.Image) {
+        if (qrDecoding) return
+        val plane = image.planes[0]
+        val w = image.width
+        val h = image.height
+        if (w <= 0 || h <= 0) return
+        val dup = plane.buffer.duplicate()
+        val src = ByteArray(dup.remaining())
+        dup.get(src)
+        val rowStride = plane.rowStride
+        val lum = if (rowStride == w) {
+            src.copyOf(minOf(src.size, w * h))
+        } else {
+            ByteArray(w * h).apply {
+                for (y in 0 until h) {
+                    val off = y * rowStride
+                    if (off + w <= src.size) System.arraycopy(src, off, this, y * w, w)
+                }
+            }
+        }
+        if (lum.size < w * h) return
+        qrDecoding = true
+        thread {
+            try {
+                val source = PlanarYUVLuminanceSource(lum, w, h, 0, 0, w, h, false)
+                val bitmap = BinaryBitmap(HybridBinarizer(source))
+                val hints = mapOf(DecodeHintType.TRY_HARDER to true)
+                val result = QRCodeReader().decode(bitmap, hints)
+                val text = result.text ?: ""
+                if (text.isNotBlank()) {
+                    runOnUiThread {
+                        qrDecoding = false
+                        releaseQrCamera()
+                        qrDialog?.dismiss()
+                        handleQrResult(text)
+                    }
+                } else {
+                    qrDecoding = false
+                }
+            } catch (_: Exception) {
+                qrDecoding = false
+            }
+        }
+    }
+
+    private fun toastQrFail() {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                toast("Kamera tidak bisa dibuka")
+                qrDialog?.dismiss()
+            }
+        }
+    }
+
     private fun releaseQrCamera() {
         try {
-            qrCamera?.apply {
-                setPreviewCallback(null)
-                stopPreview()
-                release()
-            }
+            qrSession?.close()
         } catch (_: Exception) {
         }
-        qrCamera = null
+        try {
+            qrDevice?.close()
+        } catch (_: Exception) {
+        }
+        try {
+            qrReader?.close()
+        } catch (_: Exception) {
+        }
+        qrSession = null
+        qrDevice = null
+        qrReader = null
+        try {
+            qrThread?.quitSafely()
+        } catch (_: Exception) {
+        }
+        qrThread = null
+        qrBgHandler = null
         qrDecoding = false
     }
 
@@ -2097,61 +2525,113 @@ open class MainActivity : Activity() {
     // ------------------------------------------------------------------ pengaturan
 
     private fun showSettings() {
-        val engineLabel = Store.engineNames.getOrElse(store.engine) { "DuckDuckGo" }
-        val items = mutableListOf<String>()
-        val actions = mutableListOf<() -> Unit>()
-        fun add(label: String, action: () -> Unit) {
-            items.add(label); actions.add(action)
+        // Daftar custom yang tetap terbuka untuk toggle; label diperbarui di tempat.
+        // Warna teks diambil dari tema dialog efektif (bukan toggle aplikasi) agar
+        // kontras dengan background dialog platform di mode apa pun.
+        val colors = sheetColors()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun divider() {
+            val div = View(this).apply { setBackgroundColor(colors.border) }
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+            lp.setMargins(dp(18), dp(8), dp(18), dp(8))
+            box.addView(div, lp)
         }
-        add("Mesin pencari: $engineLabel") { pickEngine() }
-        add("Ukuran teks: ${store.textZoom}%") { pickTextZoom() }
-        add("Blokir iklan: ${if (store.adblock) "Aktif" else "Nonaktif"}") {
+        fun row(label: () -> String, closeAfter: Boolean = false, action: () -> Unit) {
+            val tv = TextView(this).apply {
+                text = label()
+                textSize = 15f
+                setTextColor(colors.fg)
+                setPadding(dp(18), dp(13), dp(18), dp(13))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                background = rippleRow(colors.border)
+            }
+            tv.setOnClickListener {
+                if (closeAfter) dismissSheet()
+                action()
+                tv.text = label()
+            }
+            box.addView(tv)
+        }
+        row({ "Mesin pencari: ${Store.engineNames.getOrElse(store.engine) { "DuckDuckGo" }}" }, closeAfter = true) { pickEngine() }
+        row({ "Ukuran teks: ${store.textZoom}%" }, closeAfter = true) { pickTextZoom() }
+        row({ "Blokir iklan: ${if (store.adblock) "Aktif" else "Nonaktif"}" }) {
             store.adblock = !store.adblock
             toast("Blokir iklan: ${if (store.adblock) "Aktif" else "Nonaktif"}")
         }
-        add("Mode gelap situs: ${if (store.darkWeb) "Aktif" else "Nonaktif"}") {
+        row({ "Mode gelap situs: ${if (store.darkWeb) "Aktif" else "Nonaktif"}" }) {
             store.darkWeb = !store.darkWeb
             applyWebPrefsAll()
             currentTab()?.webView?.reload()
             toast("Mode gelap situs: ${if (store.darkWeb) "Aktif" else "Nonaktif"}")
         }
-        add("Mode gelap aplikasi: ${if (store.dark) "Aktif" else "Nonaktif"}") {
+        row({ "Mode gelap aplikasi: ${if (store.dark) "Aktif" else "Nonaktif"}" }) {
             store.dark = !store.dark
             applyDark()
             reloadDashboardIfVisible()
         }
-        add(if (privMode()) "Pengaman (jendela biasa)" else "Pengaman") {
+        divider()
+        row({ if (privMode()) "Pengaman (jendela biasa)" else "Pengaman" }, closeAfter = true) {
             if (privMode()) toast("Pengaman hanya di jendela biasa")
             else sec?.settings { applyDark(); updatePanicButton() }
         }
-        add("Tombol panik dan layar samar") { showPanicSettings() }
-        add("Isi otomatis: ${autofillLabel()}") { openAutofillSettings() }
-        add("Bookmark") { showBookmarksDialog() }
-        add("Hapus data penjelajahan") { confirmClearData() }
-        add("Cadangan") { exportBackup() }
-        add("Pulihkan") { importBackup() }
-        add("Periksa update") { UpdateKit.check(this, manual = true) }
-        add("Traktir kopi") { coffeeDialog() }
-        add("Tentang SyBrow") { showAbout() }
+        row({ "Tombol panik dan layar samar" }, closeAfter = true) { showPanicSettings() }
+        row({ "Isi otomatis: ${autofillLabel()}" }, closeAfter = true) { openAutofillSettings() }
+        divider()
+        row({ "Bookmark" }, closeAfter = true) { showBookmarksDialog() }
+        row({ "Hapus data penjelajahan" }, closeAfter = true) { confirmClearData() }
+        row({ "Cadangan" }, closeAfter = true) { exportBackup() }
+        row({ "Pulihkan" }, closeAfter = true) { importBackup() }
+        row({ "Periksa update" }) { UpdateKit.check(this, manual = true) }
+        row({ "WebView: ${webViewVersionName().ifBlank { "tidak terjangkau" }}" }, closeAfter = true) { openWebViewStore() }
+        row({ "Tentang SyBrow" }, closeAfter = true) { showAbout() }
 
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle("Pengaturan")
-                .setItems(items.toTypedArray()) { _, which -> actions[which]() }
-                .setPositiveButton("Tutup", null)
+        dismissSheet()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = sheetBg(colors.bg)
+            setPadding(dp(6), dp(10), dp(6), dp(14))
+        }
+        root.addView(TextView(this).apply {
+            text = "Pengaturan"
+            textSize = 19f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(colors.fg)
+            setPadding(dp(16), dp(8), dp(16), dp(10))
+        })
+        val scroll = ScrollView(this).apply { addView(box) }
+        root.addView(scroll)
+        val popup = PopupWindow(
+            root,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            (resources.displayMetrics.heightPixels * 0.88).toInt(),
+            true
+        )
+        popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        popup.isOutsideTouchable = true
+        popup.isFocusable = true
+        try {
+            popup.elevation = dp(8).toFloat()
+        } catch (_: Exception) {
+        }
+        sheetPopup = popup
+        popup.showAtLocation(
+            binding.root,
+            android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL,
+            0, 0
         )
     }
 
     private fun pickEngine() {
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle("Mesin pencari")
-                .setSingleChoiceItems(Store.engineNames, store.engine.coerceIn(0, 4)) { d, which ->
-                    store.engine = which
-                    d.dismiss()
-                    toast("Mesin pencari: ${Store.engineNames[which]}")
+        val current = store.engine.coerceIn(0, Store.engineNames.lastIndex)
+        showSheet(
+            "Mesin pencari",
+            Store.engineNames.mapIndexed { idx, name ->
+                SheetRow(if (idx == current) "● $name" else name) {
+                    store.engine = idx
+                    toast("Mesin pencari: $name")
                 }
-                .setNegativeButton("Batal", null)
+            }
         )
     }
 
@@ -2159,16 +2639,15 @@ open class MainActivity : Activity() {
         val options = arrayOf("80%", "90%", "100%", "110%", "125%", "150%", "175%", "200%")
         val values = intArrayOf(80, 90, 100, 110, 125, 150, 175, 200)
         val current = values.indexOf(store.textZoom).let { if (it < 0) 2 else it }
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle("Ukuran teks")
-                .setSingleChoiceItems(options, current) { d, which ->
-                    store.textZoom = values[which]
+        showSheet(
+            "Ukuran teks",
+            options.mapIndexed { idx, opt ->
+                SheetRow(if (idx == current) "● $opt" else opt) {
+                    store.textZoom = values[idx]
                     applyWebPrefsAll()
-                    d.dismiss()
-                    toast("Ukuran teks: ${values[which]}%")
+                    toast("Ukuran teks: ${values[idx]}%")
                 }
-                .setNegativeButton("Batal", null)
+            }
         )
     }
 
@@ -2303,11 +2782,9 @@ open class MainActivity : Activity() {
             add("Atur PIN panik") { setPanicPinDialog() }
         }
         add("Uji layar panik") { panic() }
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle("Tombol panik dan layar samar")
-                .setItems(items.toTypedArray()) { _, which -> actions[which]() }
-                .setPositiveButton("Tutup", null)
+        showSheet(
+            "Tombol panik dan layar samar",
+            items.mapIndexed { i, label -> SheetRow(label) { actions[i]() } }
         )
     }
 
@@ -2348,6 +2825,7 @@ open class MainActivity : Activity() {
             }
         }
         dialog.show()
+        styleDialog(dialog)
     }
 
     private fun panic() {
@@ -2417,27 +2895,60 @@ open class MainActivity : Activity() {
         panicOverlay = null
     }
 
-    // ------------------------------------------------------------------ tentang & kopi
+    // ------------------------------------------------------------------ tentang
 
     private fun showAbout() {
-        val ownerText = Owner.ownerName(this)
-        val fp = Owner.fingerprint(this)
         val msg = "SyBrow\n" +
             "com.sybrow\n" +
             "Versi ${BuildConfigVersion()}\n\n" +
-            "Dibuat di Termux dengan Kotlin dan WebView.\n" +
-            "Seluruh hak cipta dilindungi.\n\n" +
-            "Ingat, segala sesuatu pasti ada hisabnya.\n\n" +
             "github.com/syd2045/SyBrow"
+        showSheet("Tentang SyBrow", listOf(SheetRow("Tutup")), bodyText = msg)
+    }
+
+    private fun webViewVersionName(): String = try {
+        WebView.getCurrentWebViewPackage()?.versionName ?: ""
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun webViewMajor(): Int =
+        webViewVersionName().substringBefore(".").takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+
+    private fun openWebViewStore() {
+        val urls = listOf(
+            "market://details?id=com.android.webview",
+            "https://play.google.com/store/apps/details?id=com.android.webview"
+        )
+        for (u in urls) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
+                return
+            } catch (_: Exception) {
+            }
+        }
+        toast("Tidak ada aplikasi untuk membuka tautan ini")
+    }
+
+    private fun maybeWarnWebView() {
+        val major = webViewMajor()
+        if (major == 0 || major >= 110) return
+        val ver = webViewVersionName()
+        val prefs = getSharedPreferences("sybrow_store", Context.MODE_PRIVATE)
+        val key = "wv_warn_$ver"
+        if (prefs.getBoolean(key, false)) return
+        prefs.edit().putBoolean(key, true).apply()
         showDialog(
             AlertDialog.Builder(this)
-                .setTitle("Tentang SyBrow")
-                .setMessage(msg)
-                .setPositiveButton("Info pemilik") { _, _ ->
-                    showOwnerInfo(ownerText, fp)
-                }
-                .setNegativeButton("Traktir kopi") { _, _ -> coffeeDialog() }
-                .setNeutralButton("Tutup", null)
+                .setTitle("WebView terlalu lama")
+                .setMessage(
+                    "Versi WebView perangkat ini $ver sangat lama. Situs modern " +
+                        "seperti GitHub bisa tampil rusak karena CSS barunya tidak " +
+                        "dikenali engine lama.\n\n" +
+                        "Perbarui Android System WebView di Play Store agar " +
+                        "tampilan situs normal kembali."
+                )
+                .setPositiveButton("Perbarui") { _, _ -> openWebViewStore() }
+                .setNegativeButton("Nanti", null)
         )
     }
 
@@ -2445,74 +2956,6 @@ open class MainActivity : Activity() {
         packageManager.getPackageInfo(packageName, 0).versionName ?: ""
     } catch (_: Exception) {
         ""
-    }
-
-    private fun showOwnerInfo(ownerName: String, fingerprint: String) {
-        val msg = "Info pemilik\n" +
-            "Pemilik: ${ownerName.ifBlank { "ayahsamaghis" }}\n\n" +
-            "Sidik jari:\n${fingerprint.ifBlank { "tidak terjangkau" }}"
-        AlertDialog.Builder(this)
-            .setTitle("Tentang dan penafian")
-            .setMessage(msg)
-            .setPositiveButton("Salin sidik jari") { _, _ ->
-                if (fingerprint.isNotBlank()) {
-                    Owner.copyText(this, "Sidik jari", fingerprint)
-                }
-            }
-            .setNegativeButton("Tutup", null)
-            .show()
-    }
-
-    private fun coffeeDialog() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val desc = TextView(this).apply {
-            text = Owner.COFFEE_TEXT + " \u2615"
-            setPadding(dp(4), dp(8), dp(4), dp(12))
-            textSize = 14f
-        }
-        box.addView(desc)
-        fun qrBlock(asset: String, label: String, number: String) {
-            val title = TextView(this).apply {
-                text = label
-                textSize = 13f
-                setPadding(0, dp(6), 0, dp(6))
-            }
-            box.addView(title)
-            val bmp = Owner.loadQr(this, asset)
-            if (bmp != null) {
-                val iv = ImageView(this).apply {
-                    setImageBitmap(bmp)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(240)
-                    )
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                }
-                box.addView(iv)
-            }
-            val num = TextView(this).apply {
-                text = number
-                textSize = 15f
-                setPadding(0, dp(4), 0, dp(2))
-            }
-            box.addView(num)
-            val copyBtn = Button(this).apply { text = "Salin nomor" }
-            copyBtn.setOnClickListener { Owner.copyNumber(this@MainActivity, number) }
-            box.addView(copyBtn)
-        }
-        qrBlock("qr_bca.jpg", "BCA", Owner.BCA_NUMBER)
-        qrBlock("qr_shopee.jpg", "ShopeePay", Owner.SHOPEE_NUMBER)
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Traktir kopi")
-            .setView(box)
-            .setNegativeButton("Tutup", null)
-            .create()
-        dialog.show()
-        // Ukuran jendela agar QR terbaca.
-        dialog.window?.setLayout(
-            (resources.displayMetrics.widthPixels * 0.92).toInt(),
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        )
     }
 
     // ------------------------------------------------------------------ util

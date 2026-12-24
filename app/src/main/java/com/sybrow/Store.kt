@@ -241,7 +241,7 @@ class Store(context: Context) {
             .put("engine", engine).put("dark", dark).put("darkWeb", darkWeb)
             .put("adblock", adblock).put("textZoom", textZoom).put("name", name)
         return JSONObject()
-            .put("app", "SyBrow").put("version", 12)
+            .put("app", "SyBrow").put("version", 2)
             .put("bookmarks", bm).put("history", hs).put("folders", fd)
             .put("settings", settings)
             .toString(2)

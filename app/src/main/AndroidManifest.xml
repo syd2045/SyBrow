@@ -62,8 +62,5 @@
             android:windowSoftInputMode="adjustResize"
             android:supportsPictureInPicture="true" />
 
-        <meta-data
-            android:name="com.sybrow.owner"
-            android:value="ayahsamaghis" />
     </application>
 </manifest>

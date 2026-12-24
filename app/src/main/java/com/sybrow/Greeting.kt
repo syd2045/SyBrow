@@ -71,7 +71,9 @@ object Greeting {
     }
 
     private fun skyCss(): String = """
-.gr{position:relative;overflow:hidden;border-radius:20px;padding:26px 20px 22px;color:#fff;margin-bottom:16px}
+.gr{position:relative;overflow:hidden;border-radius:28px;padding:32px 22px 26px;color:#fff;margin-bottom:18px;box-shadow:0 16px 36px rgba(31,38,135,.28)}
+@keyframes twinkle{0%,100%{opacity:.55}50%{opacity:1}}
+@keyframes drift{from{transform:translateX(-6px)}to{transform:translateX(10px)}}
 .gr .sky{position:absolute;inset:0}
 .gr.p-subuh .sky{background:linear-gradient(180deg,#1a1d4a 0%,#4b3a7c 55%,#e28d6c 100%)}
 .gr.p-pagi .sky{background:linear-gradient(180deg,#4aa3ff 0%,#9fd3ff 60%,#ffe7ad 100%)}
@@ -85,17 +87,17 @@ object Greeting {
 .gr .moon{position:absolute;width:38px;height:38px;border-radius:50%;opacity:0;box-shadow:inset -10px 4px 0 0 #f6f2d2,0 0 22px 2px rgba(246,242,210,.35)}
 .gr.p-malam .moon{opacity:1;right:14%;top:20px}
 .gr .stars{position:absolute;inset:0;opacity:0;background-image:radial-gradient(1.5px 1.5px at 12% 22%,#fff,transparent),radial-gradient(1px 1px at 32% 12%,#fff,transparent),radial-gradient(1.5px 1.5px at 58% 30%,#fff,transparent),radial-gradient(1px 1px at 74% 14%,#fff,transparent),radial-gradient(1.5px 1.5px at 88% 38%,#fff,transparent),radial-gradient(1px 1px at 44% 44%,#fff,transparent)}
-.gr.p-malam .stars{opacity:1}
+.gr.p-malam .stars{opacity:1;animation:twinkle 3s ease-in-out infinite}
 .gr .cloud{position:absolute;width:110px;height:30px;border-radius:999px;background:rgba(255,255,255,.85);opacity:0}
 .gr.p-pagi .cloud{opacity:1;left:12%;top:26px}
 .gr.p-siang .cloud{opacity:1;left:18%;top:18px}
 .gr.p-sore .cloud{opacity:.75;background:rgba(255,226,200,.9);left:10%;top:30px}
 .gr .in{position:relative}
 .gr .t{font-size:13px;opacity:.9;letter-spacing:.4px}
-.gr .n{font-size:26px;font-weight:800;margin:6px 0 2px}
-.gr .wv{font-size:22px}
-.gr .q{font-size:14px;opacity:.95;margin-top:4px}
-.gr .ch{display:inline-block;margin-top:10px;color:#fff;font-size:12px;opacity:.85;text-decoration:none;border-bottom:1px solid rgba(255,255,255,.5)}
+.gr .n{font-size:30px;font-weight:800;margin:8px 0 4px;text-shadow:0 2px 14px rgba(0,0,0,.28)}
+.gr .wv{font-size:24px}
+.gr .q{font-size:15px;opacity:.97;margin-top:4px;text-shadow:0 1px 8px rgba(0,0,0,.22)}
+.gr .ch{display:inline-block;margin-top:14px;color:#fff;font-size:12px;font-weight:600;opacity:.95;text-decoration:none;background:rgba(255,255,255,.18);padding:7px 14px;border-radius:999px;border:1px solid rgba(255,255,255,.35)}
 """.trimIndent()
 
     private fun baseCss(dark: Boolean): String {
@@ -105,19 +107,19 @@ object Greeting {
             ":root{--bg:#f4f6fb;--card:#fff;--fg:#1c1b1f;--mu:#6b6b76;--ac:#3b6fe0}"
         }
         return vars +
-            "body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif;padding:16px;box-sizing:border-box}" +
+            "body{margin:0;background:var(--bg);color:var(--fg);font-family:sans-serif;padding:18px 16px 30px;box-sizing:border-box}" +
             "a{color:var(--ac)}" +
-            ".c{display:flex;gap:8px;margin-bottom:16px}" +
-            ".c input{flex:1;padding:13px 16px;border-radius:999px;border:1px solid rgba(128,128,128,.35);background:var(--card);color:var(--fg);font-size:15px}" +
-            ".c button{padding:13px 18px;border-radius:999px;border:0;background:var(--ac);color:#fff;font-weight:700}" +
-            ".sec{background:var(--card);border-radius:16px;padding:14px 16px;margin-bottom:14px}" +
-            ".sec h2{font-size:14px;margin:0 0 10px;color:var(--mu)}" +
-            ".row{display:flex;align-items:center;gap:12px;padding:8px 0;text-decoration:none;color:var(--fg)}" +
-            ".tile{width:38px;height:38px;border-radius:11px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:16px}" +
+            ".c{display:flex;gap:8px;margin-bottom:18px}" +
+            ".c input{flex:1;padding:15px 18px;border-radius:999px;border:1px solid rgba(128,128,128,.18);background:var(--card);color:var(--fg);font-size:15px;box-shadow:0 6px 18px rgba(31,38,135,.10);outline:none}" +
+            ".c button{padding:15px 20px;border-radius:999px;border:0;background:linear-gradient(135deg,#4F6BED,#7C4DFF);color:#fff;font-weight:700;box-shadow:0 6px 16px rgba(79,107,237,.35)}" +
+            ".sec{background:var(--card);border-radius:22px;padding:18px;margin-bottom:16px;border:1px solid rgba(128,128,128,.12);box-shadow:0 6px 20px rgba(31,38,135,.07)}" +
+            ".sec h2{font-size:13px;letter-spacing:.6px;text-transform:uppercase;margin:0 0 12px;color:var(--mu)}" +
+            ".row{display:flex;align-items:center;gap:12px;padding:9px 2px;text-decoration:none;color:var(--fg)}" +
+            ".tile{width:42px;height:42px;border-radius:14px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:17px;box-shadow:0 4px 10px rgba(31,38,135,.18)}" +
             ".row .ti{flex:1;min-width:0}.row .t1{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
             ".row .t2{font-size:11px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
             ".chips{display:flex;gap:8px;margin-bottom:14px}" +
-            ".chip{padding:8px 14px;border-radius:999px;background:var(--card);color:var(--fg);text-decoration:none;font-size:13px;border:1px solid rgba(128,128,128,.25)}" +
+            ".chip{padding:9px 16px;border-radius:999px;background:var(--card);color:var(--fg);text-decoration:none;font-size:13px;font-weight:600;border:1px solid rgba(128,128,128,.16);box-shadow:0 4px 12px rgba(31,38,135,.08)}" +
             ".empty{color:var(--mu);font-size:13px;padding:6px 0}" +
             ".del{color:#e5484d;text-decoration:none;font-size:12px;padding:6px}" +
             ".clr{display:inline-block;margin-top:8px;color:#e5484d;font-size:13px}"

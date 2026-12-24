@@ -355,6 +355,7 @@ class SecurityKit(
             }
         }
         dialog.show()
+        Guard.style(activity, dialog)
     }
 
     /** Atur PIN baru (+konfirmasi). onDone setelah tersimpan. */
@@ -394,6 +395,7 @@ class SecurityKit(
             }
         }
         dialog.show()
+        Guard.style(activity, dialog)
     }
 
     private fun offerBio(onDone: () -> Unit) {
@@ -412,7 +414,7 @@ class SecurityKit(
                 bioEnabled = false
                 onDone()
             }
-            .show()
+            .show().also { Guard.style(activity, it) }
     }
 
     /** Alur pertama kali: nama -> penjelasan PIN -> atur PIN -> tawaran sidik jari. */
@@ -451,6 +453,7 @@ class SecurityKit(
             }
         }
         dialog.show()
+        Guard.style(activity, dialog)
         nameField.requestFocus()
         showKb(nameField)
     }
@@ -467,7 +470,7 @@ class SecurityKit(
                 onDone()
             }
             .setCancelable(false)
-            .show()
+            .show().also { Guard.style(activity, it) }
     }
 
     fun graceLabel(): String = when (graceMs) {
@@ -490,7 +493,7 @@ class SecurityKit(
                 toast("Kunci otomatis: ${options[which]}")
             }
             .setNegativeButton("Batal", null)
-            .show()
+            .show().also { Guard.style(activity, it) }
     }
 
     /** Menu pengaturan keamanan yang dipanggil dari Pengaturan utama. */
@@ -535,7 +538,7 @@ class SecurityKit(
                 actions.getOrNull(which)?.invoke()
             }
             .setPositiveButton("Tutup", null)
-            .show()
+            .show().also { Guard.style(activity, it) }
     }
 
     companion object {

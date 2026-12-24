@@ -3,9 +3,6 @@
 app/build/
 local.properties
 *.apk
-*.keystore
-keystore.properties
-release.jks
 gen_icon.py
 icon_preview.png
 icon_fg_preview.png

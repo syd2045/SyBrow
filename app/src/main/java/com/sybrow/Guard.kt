@@ -18,6 +18,15 @@ object Guard {
         Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
     }
 
+    fun style(activity: Activity, d: AlertDialog) {
+        // Background dialog dibiarkan dari tema platform agar warna teks selalu
+        // kontras dengan background-nya di mode gelap/terang sistem mana pun.
+        @Suppress("UNUSED_PARAMETER")
+        val unusedActivity = activity
+        @Suppress("UNUSED_PARAMETER")
+        val unusedDialog = d
+    }
+
     /** Minta izin membuka aplikasi lain dari halaman web. */
     fun askApp(activity: Activity, url: String, onAllow: () -> Unit) {
         AlertDialog.Builder(activity)
@@ -25,7 +34,7 @@ object Guard {
             .setMessage("Halaman ini ingin membuka aplikasi lain.\n\n${host0(url)}")
             .setPositiveButton("Buka") { _, _ -> onAllow() }
             .setNegativeButton("Batal", null)
-            .show()
+            .show().also { style(activity, it) }
     }
 
     private fun host0(url: String): String = site(url)
@@ -37,7 +46,7 @@ object Guard {
             .setMessage("${host0(url)}\n\nIzinkan membuka tab baru?")
             .setPositiveButton("Buka") { _, _ -> onAllow() }
             .setNegativeButton("Blokir") { _, _ -> onBlock() }
-            .show()
+            .show().also { style(activity, it) }
     }
 
     fun note(activity: Activity, msg: String) = toast(activity, msg)

@@ -3,18 +3,28 @@ package com.sybrow
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Cek pembaruan dari GitHub Releases (syd2045/SyBrow). */
+/** Cek pembaruan dari GitHub Releases (syd2045/SyBrow) dan pasang via PackageInstaller. */
 object UpdateKit {
 
     private const val API_URL =
@@ -23,6 +33,7 @@ object UpdateKit {
         "https://github.com/syd2045/SyBrow/releases"
     private const val PREFS = "sybrow_update"
     private const val KEY_SKIPPED = "skipped_version"
+    private const val RC_INSTALL = 7107
 
     fun curVersion(activity: Activity): String = try {
         val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
@@ -124,9 +135,9 @@ object UpdateKit {
         AlertDialog.Builder(activity)
             .setTitle("Pembaruan tersedia")
             .setMessage(msg.toString())
-            .setPositiveButton("Unduh") { _, _ ->
+            .setPositiveButton("Perbarui") { _, _ ->
                 if (apkUrl.isNotBlank()) {
-                    download(activity, tag, apkUrl)
+                    startUpdate(activity, tag, apkUrl)
                 } else {
                     activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_PAGE)))
                 }
@@ -139,7 +150,146 @@ object UpdateKit {
             .show()
     }
 
-    fun download(activity: Activity, tag: String, url: String) {
+    private fun canInstall(activity: Activity): Boolean =
+        Build.VERSION.SDK_INT < 26 || activity.packageManager.canRequestPackageInstalls()
+
+    private fun askInstallPermission(activity: Activity) {
+        AlertDialog.Builder(activity)
+            .setTitle("Izin memasang update")
+            .setMessage(
+                "SyBrow perlu izin memasang pembaruan dari dalam aplikasi. " +
+                    "Aktifkan pada halaman berikut, lalu kembali dan ketuk Perbarui lagi."
+            )
+            .setPositiveButton("Buka Pengaturan") { _, _ ->
+                try {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + activity.packageName)
+                    )
+                    activity.startActivity(intent)
+                } catch (_: Exception) {
+                    try {
+                        activity.startActivity(Intent(Settings.ACTION_SETTINGS))
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    /** Unduh ke cache privat dengan progress, lalu pasang via PackageInstaller. */
+    private fun startUpdate(activity: Activity, tag: String, url: String) {
+        if (!canInstall(activity)) {
+            askInstallPermission(activity)
+            return
+        }
+        val density = activity.resources.displayMetrics.density
+        val label = TextView(activity).apply {
+            text = "Mengunduh pembaruan $tag…"
+            setPadding(0, 0, 0, (10 * density).toInt())
+        }
+        val progress = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+        }
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((24 * density).toInt(), (8 * density).toInt(), (24 * density).toInt(), (8 * density).toInt())
+            addView(label)
+            addView(progress)
+        }
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("Memperbarui SyBrow")
+            .setView(box)
+            .setCancelable(false)
+            .create()
+        dialog.show()
+
+        val handler = Handler(Looper.getMainLooper())
+        Thread {
+            var file: File? = null
+            var errorMsg: String? = null
+            try {
+                val dir = File(activity.cacheDir, "update").apply { mkdirs() }
+                file = File(dir, "SyBrow-$tag.apk")
+                val conn = URL(url).openConnection() as HttpURLConnection
+                conn.setRequestProperty("User-Agent", "SyBrow")
+                conn.connectTimeout = 30000
+                conn.readTimeout = 60000
+                val total = conn.contentLength.toLong()
+                conn.inputStream.use { input ->
+                    FileOutputStream(file).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var done = 0L
+                        var n: Int
+                        while (input.read(buf).also { n = it } > 0) {
+                            out.write(buf, 0, n)
+                            done += n
+                            if (total > 0) {
+                                val pct = (done * 100 / total).toInt().coerceIn(0, 100)
+                                handler.post {
+                                    if (dialog.isShowing) {
+                                        progress.progress = pct
+                                        label.text = "Mengunduh pembaruan $tag… $pct%"
+                                    }
+                                }
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+                if (file.length() == 0L) errorMsg = "Berkas unduhan kosong"
+            } catch (e: Exception) {
+                errorMsg = e.message
+            }
+            val f = file
+            val err = errorMsg
+            handler.post {
+                if (dialog.isShowing) dialog.dismiss()
+                if (activity.isFinishing || activity.isDestroyed) return@post
+                if (err != null || f == null || !f.exists() || f.length() == 0L) {
+                    Toast.makeText(activity, "Gagal mengunduh pembaruan", Toast.LENGTH_SHORT).show()
+                    downloadFallback(activity, tag, url)
+                } else {
+                    installApk(activity, f, tag, url)
+                }
+            }
+        }.start()
+    }
+
+    private fun installApk(activity: Activity, apk: File, tag: String, url: String) {
+        try {
+            val installer = activity.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL
+            )
+            if (Build.VERSION.SDK_INT >= 29) {
+                params.setAppPackageName(activity.packageName)
+            }
+            val sessionId = installer.createSession(params)
+            installer.openSession(sessionId).use { session ->
+                apk.inputStream().use { input ->
+                    session.openWrite("base.apk", 0, apk.length()).use { out ->
+                        input.copyTo(out)
+                        session.fsync(out)
+                    }
+                }
+                val receiverIntent = Intent(activity, InstallReceiver::class.java)
+                val pending = PendingIntent.getBroadcast(
+                    activity, RC_INSTALL, receiverIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                session.commit(pending.intentSender)
+            }
+            Toast.makeText(activity, "Memasang pembaruan…", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            downloadFallback(activity, tag, url)
+        }
+    }
+
+    /** Cadangan lama: unduh lewat DownloadManager bila pemasangan sesi gagal. */
+    private fun downloadFallback(activity: Activity, tag: String, url: String) {
         try {
             val req = DownloadManager.Request(Uri.parse(url)).apply {
                 setTitle("SyBrow-$tag.apk")
@@ -159,6 +309,50 @@ object UpdateKit {
             ).show()
         } catch (_: Exception) {
             activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_PAGE)))
+        }
+    }
+}
+
+class InstallReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val status = intent.getIntExtra(
+            PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE
+        )
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                @Suppress("DEPRECATION")
+                val confirm = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                } else {
+                    intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                }
+                if (confirm != null) {
+                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(confirm)
+                } else {
+                    cleanup(context)
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS -> {
+                Toast.makeText(context, "SyBrow berhasil diperbarui", Toast.LENGTH_SHORT).show()
+                cleanup(context)
+            }
+            else -> {
+                val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: ""
+                Toast.makeText(
+                    context,
+                    if (msg.isBlank()) "Gagal memasang pembaruan" else "Gagal memasang: $msg",
+                    Toast.LENGTH_LONG
+                ).show()
+                cleanup(context)
+            }
+        }
+    }
+
+    private fun cleanup(context: Context) {
+        try {
+            File(context.cacheDir, "update").listFiles()?.forEach { it.delete() }
+        } catch (_: Exception) {
         }
     }
 }

@@ -193,6 +193,7 @@ open class MainActivity : Activity() {
 
     // Bottom sheet (menu/dialog daftar gaya aplikasi)
     private var sheetPopup: PopupWindow? = null
+    private var sheetDim: View? = null
     private var webViewFailWarned = false
 
     open fun isPrivMode(): Boolean = false
@@ -597,11 +598,46 @@ open class MainActivity : Activity() {
         RippleDrawable(ColorStateList.valueOf(color), null, null)
 
     private fun dismissSheet() {
+        val popup = sheetPopup
+        sheetPopup = null
         try {
-            sheetPopup?.dismiss()
+            popup?.dismiss()
         } catch (_: Exception) {
         }
-        sheetPopup = null
+        hideDim()
+    }
+
+    private fun showDim() {
+        hideDim()
+        val dim = View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            alpha = 0f
+            isClickable = true
+            setOnClickListener { dismissSheet() }
+        }
+        sheetDim = dim
+        (window.decorView as ViewGroup).addView(
+            dim,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        dim.animate().alpha(0.35f).setDuration(220).start()
+    }
+
+    private fun hideDim() {
+        val dim = sheetDim ?: return
+        sheetDim = null
+        try {
+            dim.animate().alpha(0f).setDuration(180)
+                .withEndAction {
+                    (window.decorView as? ViewGroup)?.removeView(dim)
+                }
+                .start()
+        } catch (_: Exception) {
+            (window.decorView as? ViewGroup)?.removeView(dim)
+        }
     }
 
     private fun showSheet(
@@ -678,7 +714,13 @@ open class MainActivity : Activity() {
             popup.elevation = dp(8).toFloat()
         } catch (_: Exception) {
         }
+        popup.animationStyle = R.style.SyBrowSheetAnim
+        popup.setOnDismissListener {
+            hideDim()
+            if (sheetPopup === popup) sheetPopup = null
+        }
         sheetPopup = popup
+        showDim()
         popup.showAtLocation(
             binding.root,
             android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL,
@@ -2614,7 +2656,13 @@ open class MainActivity : Activity() {
             popup.elevation = dp(8).toFloat()
         } catch (_: Exception) {
         }
+        popup.animationStyle = R.style.SyBrowSheetAnim
+        popup.setOnDismissListener {
+            hideDim()
+            if (sheetPopup === popup) sheetPopup = null
+        }
         sheetPopup = popup
+        showDim()
         popup.showAtLocation(
             binding.root,
             android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL,

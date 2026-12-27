@@ -33,7 +33,6 @@ object UpdateKit {
         "https://github.com/syd2045/SyBrow/releases"
     private const val PREFS = "sybrow_update"
     private const val KEY_SKIPPED = "skipped_version"
-    private const val RC_INSTALL = 7107
 
     fun curVersion(activity: Activity): String = try {
         val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
@@ -284,10 +283,11 @@ object UpdateKit {
                     }
                 }
                 val receiverIntent = Intent(activity, InstallReceiver::class.java)
-                val pending = PendingIntent.getBroadcast(
-                    activity, RC_INSTALL, receiverIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
+                // Wajib MUTABLE: PackageInstaller mengisi status dan dialog konfirmasi
+                // ke dalam intent ini. Dengan IMMUTABLE keduanya hilang.
+                var flags = PendingIntent.FLAG_UPDATE_CURRENT
+                if (Build.VERSION.SDK_INT >= 31) flags = flags or PendingIntent.FLAG_MUTABLE
+                val pending = PendingIntent.getBroadcast(activity, sessionId, receiverIntent, flags)
                 session.commit(pending.intentSender)
             }
             Toast.makeText(activity, "Memasang pembaruan…", Toast.LENGTH_SHORT).show()
@@ -334,10 +334,11 @@ class InstallReceiver : BroadcastReceiver() {
                 } else {
                     intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                 }
-                if (confirm != null) {
-                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    confirm!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(confirm)
-                } else {
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Tidak bisa membuka konfirmasi pemasangan", Toast.LENGTH_LONG).show()
                     cleanup(context)
                 }
             }
@@ -347,9 +348,17 @@ class InstallReceiver : BroadcastReceiver() {
             }
             else -> {
                 val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: ""
+                val reason = when (status) {
+                    PackageInstaller.STATUS_FAILURE_ABORTED -> "Pemasangan dibatalkan"
+                    PackageInstaller.STATUS_FAILURE_BLOCKED -> "Pemasangan diblokir perangkat"
+                    PackageInstaller.STATUS_FAILURE_STORAGE -> "Penyimpanan tidak cukup"
+                    PackageInstaller.STATUS_FAILURE_CONFLICT ->
+                        "Tanda tangan APK berbeda dengan yang terpasang"
+                    else -> "Gagal memasang pembaruan"
+                }
                 Toast.makeText(
                     context,
-                    if (msg.isBlank()) "Gagal memasang pembaruan" else "Gagal memasang: $msg",
+                    if (msg.isBlank()) reason else "$reason\n$msg",
                     Toast.LENGTH_LONG
                 ).show()
                 cleanup(context)

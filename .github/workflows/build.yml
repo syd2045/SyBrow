@@ -28,6 +28,28 @@ jobs:
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
+      # Semua rilis harus memakai key yang sama, kalau tidak update ditolak Android.
+      - name: Siapkan keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PROPERTIES" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > release.jks
+            printf '%s\n' "$KEYSTORE_PROPERTIES" > keystore.properties
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if [ ! -f keystore.properties ]; then
+              echo "::error::Keystore tidak ada. Isi secret KEYSTORE_BASE64 dan KEYSTORE_PROPERTIES."
+              exit 1
+            fi
+            version=$(sed -n 's/.*versionName "\(.*\)".*/\1/p' app/build.gradle)
+            if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME tidak sama dengan versionName $version"
+              exit 1
+            fi
+          fi
+
       - name: Build Release APK
         run: bash ./gradlew assembleRelease
 

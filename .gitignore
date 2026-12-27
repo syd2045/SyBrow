@@ -8,3 +8,5 @@ icon_preview.png
 icon_fg_preview.png
 icon_small_preview.png
 refapk_tmp/
+release.jks
+keystore.properties

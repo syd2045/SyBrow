@@ -218,6 +218,7 @@ object UpdateKit {
                 conn.connectTimeout = 30000
                 conn.readTimeout = 60000
                 val total = conn.contentLength.toLong()
+                var downloaded = 0L
                 conn.inputStream.use { input ->
                     FileOutputStream(file).use { out ->
                         val buf = ByteArray(64 * 1024)
@@ -226,6 +227,7 @@ object UpdateKit {
                         while (input.read(buf).also { n = it } > 0) {
                             out.write(buf, 0, n)
                             done += n
+                            downloaded = done
                             if (total > 0) {
                                 val pct = (done * 100 / total).toInt().coerceIn(0, 100)
                                 handler.post {
@@ -239,7 +241,13 @@ object UpdateKit {
                         out.flush()
                     }
                 }
-                if (file.length() == 0L) errorMsg = "Berkas unduhan kosong"
+                if (file.length() == 0L) {
+                    errorMsg = "Berkas unduhan kosong"
+                } else if (total > 0 && downloaded != total) {
+                    // Koneksi putus di tengah: stream selesai tanpa exception
+                    // tetapi berkas terpotong -> jangan dipasang, ulangi via fallback.
+                    errorMsg = "Unduhan tidak lengkap"
+                }
             } catch (e: Exception) {
                 errorMsg = e.message
             }

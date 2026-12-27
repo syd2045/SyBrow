@@ -2,8 +2,11 @@ package com.sybrow
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
+import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.WebStorage
+import android.webkit.WebView
 import java.io.File
 
 /**
@@ -13,6 +16,18 @@ import java.io.File
 class PrivateActivity : MainActivity() {
 
     override fun isPrivMode(): Boolean = true
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // Wajib sebelum WebView pertama kali dibuat: proses ":priv" tidak boleh
+        // berbagi data directory WebView dengan proses utama (crbug.com/558377).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                WebView.setDataDirectorySuffix("priv")
+            } catch (_: Exception) {
+            }
+        }
+        super.onCreate(savedInstanceState)
+    }
 
     override fun getCacheDir(): File {
         val privDir = File(super.getCacheDir(), "priv-cache")

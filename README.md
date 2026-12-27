@@ -1,11 +1,18 @@
 # SyBrow (Clean WebView Build)
 
-Browser Android ringan berbasis system `WebView`:
-- Multi-tab; tekan lama tautan untuk buka di tab baru / tab privat
+Browser Android ringan berbasis system `WebView`, dengan antarmuka ala Google
+Chrome Android (omnibox atas berbentuk kotak membulat + bilah navigasi bawah):
+- Multi-tab dengan penomoran tab; tekan lama tautan untuk buka di tab baru / tab privat
 - Mode privat (cookie dan penyimpanan terpisah, lihat catatan)
-- AdBlock ringan berbasis host list (`assets/adblock_hosts.txt`)
-- Picture-in-Picture, video layar penuh, unggah dan unduh file
-- Kunci aplikasi opsional (PIN / biometrik sistem)
+- Beranda ala New Tab: kolom pencarian, situs sering dikunjungi, bookmark, riwayat
+- Saran alamat dari riwayat/bookmark lokal + DuckDuckGo
+- AdBlock ringan berbasis daftar host yang tertanam di kode
+- Picture-in-Picture otomatis, video layar penuh, unggah dan unduh file
+- Kunci aplikasi opsional (PIN / biometrik sistem), tombol panik & layar samar
+- Pembaruan in-app dari GitHub Releases
+
+Fitur pindai (QR, video, folder video) dan fitur jarang dipakai lainnya sengaja
+tidak disertakan agar aplikasi tetap ringan tanpa library eksternal.
 
 Catatan mode privat: isolasi penuh membutuhkan Android System WebView yang
 mendukung multi-profile. Jika tidak didukung, cookie diblokir selama tab privat

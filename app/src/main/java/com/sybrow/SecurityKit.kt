@@ -6,7 +6,7 @@ import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.SharedPreferences
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
@@ -29,13 +29,10 @@ import java.security.SecureRandom
 import java.util.concurrent.Executor
 
 /**
- * Pengaman aplikasi: PIN 4-6 angka (+ sidik jari bila tersedia), onboarding
- * nama->PIN, kunci otomatis setelah ditinggalkan, dan PIN panik terpisah.
+ * Pengaman aplikasi: PIN 4-6 angka (+ sidik jari bila tersedia),
+ * kunci otomatis setelah ditinggalkan, dan PIN panik terpisah.
  */
-class SecurityKit(
-    private val activity: Activity,
-    private val store: Store
-) {
+class SecurityKit(private val activity: Activity) {
     private val sp: SharedPreferences =
         activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val mainExecutor = Executor { r -> Handler(Looper.getMainLooper()).post(r) }
@@ -51,8 +48,6 @@ class SecurityKit(
     val isLocked: Boolean get() = overlay != null
 
     val hasPin: Boolean get() = sp.getString(KEY_PIN_HASH, null) != null
-
-    fun onboardDone(): Boolean = sp.getBoolean(KEY_ONBOARDED, false)
 
     var graceMs: Long
         get() = sp.getLong(KEY_GRACE_MS, 0L)
@@ -110,7 +105,6 @@ class SecurityKit(
         sp.edit()
             .putString(KEY_PIN_SALT, salt)
             .putString(KEY_PIN_HASH, hash(pin, salt))
-            .putBoolean(KEY_ONBOARDED, true)
             .apply()
         fails = 0
         sp.edit().putInt(KEY_FAILS, 0).apply()
@@ -194,8 +188,10 @@ class SecurityKit(
     // ---------- Layar kunci ----------
     fun showLock() {
         if (!hasPin || overlay != null || activity.isFinishing) return
+        val p = Palette.of(Store(activity).dark)
         val root = FrameLayout(activity).apply {
-            setBackgroundColor(Color.parseColor("#0F1115"))
+            isClickable = true
+            setBackgroundColor(p.toolbar)
         }
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -205,37 +201,38 @@ class SecurityKit(
         val title = TextView(activity).apply {
             text = "SyBrow terkunci"
             textSize = 22f
-            setTextColor(Color.parseColor("#EDEFF3"))
+            setTextColor(p.fg)
             gravity = Gravity.CENTER
         }
         val sub = TextView(activity).apply {
             text = "Masukkan PIN"
             textSize = 14f
-            setTextColor(Color.parseColor("#9AA1AD"))
+            setTextColor(p.muted)
             gravity = Gravity.CENTER
             setPadding(0, dp(8), 0, dp(18))
         }
         val field = EditText(activity).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
             hint = "PIN"
-            setHintTextColor(Color.parseColor("#6B7280"))
-            setTextColor(Color.parseColor("#EDEFF3"))
+            setHintTextColor(p.hint)
+            setTextColor(p.fg)
             maxLines = 1
             setPadding(dp(14), dp(10), dp(14), dp(10))
         }
         val error = TextView(activity).apply {
             textSize = 13f
-            setTextColor(Color.parseColor("#E5484D"))
+            setTextColor(p.danger)
             gravity = Gravity.CENTER
             setPadding(0, dp(8), 0, dp(4))
             minHeight = dp(18)
         }
         val openBtn = Button(activity).apply {
             text = "Buka SyBrow"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#4F6BED"))
+            setTextColor(p.onAccent)
+            backgroundTintList = ColorStateList.valueOf(p.accent)
         }
-        val bioBtn = Button(activity).apply {
+        val bioBtn = Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
+            setTextColor(p.accent)
             text = "Gunakan sidik jari"
             visibility = if (bioEnabled && bioPossible()) View.VISIBLE else View.GONE
         }
@@ -318,11 +315,6 @@ class SecurityKit(
     private fun showKb(view: View) {
         val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
-    }
-
-    private fun hideKb(view: View) {
-        val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.hideSoftInputFromWindow(view.windowToken, 0)
     }
 
     private fun pinField(): EditText = EditText(activity).apply {
@@ -417,62 +409,6 @@ class SecurityKit(
             .show().also { Guard.style(activity, it) }
     }
 
-    /** Alur pertama kali: nama -> penjelasan PIN -> atur PIN -> tawaran sidik jari. */
-    fun onboarding(onDone: () -> Unit) {
-        val nameField = EditText(activity).apply {
-            hint = "Namamu"
-            setText(store.name)
-            maxLines = 1
-            setHorizontallyScrolling(false)
-        }
-        val builder = AlertDialog.Builder(activity)
-            .setTitle("Sebelum mulai")
-            .setMessage("Siapa namamu? Nama dipakai untuk sambutan di beranda.")
-            .setView(nameField)
-            .setPositiveButton("Lanjut", null)
-            .setNegativeButton("Lewati", null)
-            .setCancelable(false)
-        val dialog = builder.create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val nm = nameField.text.toString().trim()
-                if (nm.isEmpty()) {
-                    toast("Isi nama dulu")
-                    shake(nameField)
-                    return@setOnClickListener
-                }
-                store.name = nm
-                dialog.dismiss()
-                toast("Nama disimpan. Buka beranda untuk melihatnya.")
-                stepNote(onDone)
-            }
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
-                sp.edit().putBoolean(KEY_ONBOARDED, true).apply()
-                dialog.dismiss()
-                onDone()
-            }
-        }
-        dialog.show()
-        Guard.style(activity, dialog)
-        nameField.requestFocus()
-        showKb(nameField)
-    }
-
-    private fun stepNote(onDone: () -> Unit) {
-        AlertDialog.Builder(activity)
-            .setTitle("Atur PIN pengaman")
-            .setMessage("4 sampai 6 angka. PIN diminta setiap aplikasi dibuka kembali. Boleh dilewati.")
-            .setPositiveButton("Buat PIN pengaman") { _, _ ->
-                setPinDialog { onDone() }
-            }
-            .setNegativeButton("Lewati, tanpa pengaman") { _, _ ->
-                sp.edit().putBoolean(KEY_ONBOARDED, true).apply()
-                onDone()
-            }
-            .setCancelable(false)
-            .show().also { Guard.style(activity, it) }
-    }
-
     fun graceLabel(): String = when (graceMs) {
         0L -> "Segera"
         60_000L -> "1 menit"
@@ -509,7 +445,6 @@ class SecurityKit(
             actions.add {
                 askPin("Masukkan PIN saat ini", onOk = {
                     clearPin()
-                    sp.edit().putBoolean(KEY_ONBOARDED, true).apply()
                     toast("Pengaman dimatikan")
                     onChanged()
                 })
@@ -547,7 +482,6 @@ class SecurityKit(
         private const val KEY_PIN_SALT = "pin_salt"
         private const val KEY_PANIC_HASH = "panic_hash"
         private const val KEY_PANIC_SALT = "panic_salt"
-        private const val KEY_ONBOARDED = "onboarded"
         private const val KEY_GRACE_MS = "grace_ms"
         private const val KEY_BIO = "bio_enabled"
         private const val KEY_FAILS = "pin_fails"

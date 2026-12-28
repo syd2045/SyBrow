@@ -35,6 +35,9 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
@@ -140,6 +143,7 @@ open class MainActivity : Activity() {
     private var sheetPopup: PopupWindow? = null
     private var sheetDim: View? = null
     private var webViewFailWarned = false
+    private var lastTabCount = -1
 
     open fun isPrivMode(): Boolean = false
     private fun privMode(): Boolean = isPrivMode()
@@ -157,6 +161,7 @@ open class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         store = Store(this)
+        WallpaperKit.init(this)
         setTheme(themeFor(isDark()))
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -366,17 +371,19 @@ open class MainActivity : Activity() {
         binding.topBar.setBackgroundColor(c.toolbar)
         binding.bottomBar.background = bottomBarBg(c)
         binding.bottomDivider.setBackgroundColor(c.line)
-        binding.addressPill.background = roundBg(c.omnibox, dp(23).toFloat())
+        binding.addressPill.background = roundBg(c.omnibox, dp(23).toFloat()).apply {
+            setStroke(dp(1), c.line)
+        }
         binding.suggestBox.background = suggestBg(c)
         binding.progressBar.progressTintList = ColorStateList.valueOf(c.accent)
         binding.progressBar.progressBackgroundTintList =
             ColorStateList.valueOf(Color.TRANSPARENT)
         binding.etUrl.setTextColor(c.fg)
         binding.etUrl.setHintTextColor(c.hint)
-        binding.btnTabs.background = roundBg(Color.TRANSPARENT, dp(5).toFloat()).apply {
-            setStroke(dp(2), c.icon)
+        binding.btnTabs.background = roundBg(blend(c.omnibox, c.accent, 0.18f), dp(9).toFloat()).apply {
+            setStroke(dp(2), c.accent)
         }
-        binding.btnTabs.setTextColor(c.icon)
+        binding.btnTabs.setTextColor(c.accent)
 
         tintIcon(binding.imgSite, c.icon)
         tintIcon(binding.btnClear, c.icon)
@@ -414,6 +421,12 @@ open class MainActivity : Activity() {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = radiusPx
         setColor(fill)
+    }
+
+    private fun blend(a: Int, b: Int, ratio: Float): Int {
+        fun ch(shift: Int) = (((a shr shift) and 0xFF) * (1f - ratio) +
+            ((b shr shift) and 0xFF) * ratio).toInt()
+        return Color.rgb(ch(16), ch(8), ch(0))
     }
 
     private fun bottomBarBg(c: Palette): GradientDrawable = GradientDrawable().apply {
@@ -775,6 +788,14 @@ open class MainActivity : Activity() {
         binding.progressBar.progress = tab.progress
         binding.progressBar.visibility = if (tab.loading) View.VISIBLE else View.GONE
         binding.btnTabs.text = tabs.size.toString()
+        if (lastTabCount != -1 && lastTabCount != tabs.size) {
+            binding.btnTabs.animate().cancel()
+            binding.btnTabs.scaleX = 1.28f
+            binding.btnTabs.scaleY = 1.28f
+            binding.btnTabs.animate().scaleX(1f).scaleY(1f)
+                .setDuration(240).interpolator = DecelerateInterpolator()
+        }
+        lastTabCount = tabs.size
         val wv = tab.webView
         val canBack = wv.canGoBack()
         val canFwd = wv.canGoForward()
@@ -1190,6 +1211,13 @@ open class MainActivity : Activity() {
 
     private fun dashboardResponse(uri: Uri): WebResourceResponse {
         val path = uri.path ?: "/"
+        if (path == "/wallpaper.json") {
+            return WallpaperKit.jsonResponse(this, uri.getQueryParameter("refresh") == "1")
+        }
+        if (path.startsWith("/wallpaper/")) {
+            val idx = path.removePrefix("/wallpaper/").toIntOrNull() ?: 0
+            return WallpaperKit.imageResponse(this, idx)
+        }
         val html: String = when (path) {
             "/history" -> {
                 val a = uri.getQueryParameter("a")
@@ -1218,7 +1246,7 @@ open class MainActivity : Activity() {
                     val target = store.searchUrl(q)
                     "<!doctype html><meta charset='utf-8'><meta http-equiv='refresh' content='0;url=$target'><script>location.replace('$target')</script>"
                 } else {
-                    Greeting.page(isDark(), store.bookmarks, store.history)
+                    Greeting.page(isDark(), store.bookmarks, store.history, WallpaperKit.snapshot(this))
                 }
             }
         }
@@ -1438,40 +1466,260 @@ open class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ tab sheet
 
-    private fun showTabsDialog() {
-        val rows = mutableListOf<SheetRow>()
-        tabs.forEachIndexed { idx, t ->
-            val host = try { Uri.parse(t.url).host ?: t.url } catch (_: Exception) { t.url }
-            val prefix = if (idx == activeTabIndex) "● " else ""
-            rows.add(
-                SheetRow(
-                    "$prefix${t.title}",
-                    if (t.isPrivate) "[Privat] $host" else host,
-                    delete = { closeTab(idx) }
-                ) { switchToTab(idx) }
-            )
+    private class MaxScrollView(context: Context, private val maxHeightPx: Int) : ScrollView(context) {
+        override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+            super.onMeasure(widthSpec, View.MeasureSpec.makeMeasureSpec(maxHeightPx, View.MeasureSpec.AT_MOST))
         }
-        rows.add(SheetRow("", divider = true))
-        rows.add(SheetRow("+ Tab baru") { newTab(HOME_URL, isPrivate = privMode(), select = true) })
+    }
+
+    private fun sheetHandle(c: Palette): View = View(this).apply {
+        background = roundBg(c.line, dp(2).toFloat())
+        layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(8)
+        }
+    }
+
+    private fun chipButton(label: String, primary: Boolean, c: Palette, click: () -> Unit): TextView {
+        val radius = dp(22).toFloat()
+        val fill = if (primary) roundBg(c.accent, radius)
+        else roundBg(blend(c.sheet, c.line, 0.6f), radius)
+        val fg = if (primary) c.onAccent else c.fg
+        return TextView(this).apply {
+            text = label
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(fg)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            background = RippleDrawable(
+                ColorStateList.valueOf(blend(fg, Color.TRANSPARENT, 0.82f)),
+                fill,
+                roundBg(Color.WHITE, radius)
+            )
+            setPadding(dp(10), dp(11), dp(10), dp(11))
+            setOnClickListener { dismissSheet(); click() }
+        }
+    }
+
+    /** Kartu tab dengan gradien warna situs, penanda aktif/privat, dan tombol tutup. */
+    private fun tabCard(tab: BrowserTab, idx: Int, c: Palette): View {
+        val active = idx == activeTabIndex
+        val isHome = tab.url.contains(DASHBOARD_HOST)
+        val host = if (isHome) "dashboard.local" else {
+            (try { Uri.parse(tab.url).host ?: tab.url } catch (_: Exception) { tab.url })
+                .removePrefix("www.")
+        }
+        val label = if (isHome) "Beranda" else tab.title.ifBlank { host }
+        val initial = if (isHome) "S" else Greeting.letter(host)
+        val headColor = if (isHome) Color.parseColor("#1A73E8")
+        else Color.parseColor(Greeting.colorName(host))
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundBg(
+                if (active) blend(c.sheet, c.accent, 0.10f) else c.omnibox,
+                dp(16).toFloat()
+            ).apply {
+                setStroke(if (active) dp(2) else dp(1), if (active) c.accent else c.line)
+            }
+            elevation = dp(if (active) 6 else 2).toFloat()
+            isClickable = true
+            setOnClickListener { dismissSheet(); switchToTab(idx) }
+        }
+        val radius = dp(14).toFloat()
+        val head = FrameLayout(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(headColor, blend(headColor, Color.BLACK, 0.32f))
+            ).apply { cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f) }
+        }
+        head.addView(TextView(this).apply {
+            text = initial
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = roundBg(0x33FFFFFF, dp(20).toFloat())
+        }, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.START).apply {
+            setMargins(dp(12), dp(12), 0, 0)
+        })
+        val badge = when {
+            active && tab.isPrivate -> "AKTIF · PRIVAT"
+            active -> "AKTIF"
+            tab.isPrivate -> "PRIVAT"
+            else -> ""
+        }
+        if (badge.isNotEmpty()) {
+            head.addView(TextView(this).apply {
+                text = badge
+                textSize = 9f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = roundBg(0x40000000, dp(8).toFloat())
+                setPadding(dp(7), dp(3), dp(7), dp(3))
+            }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
+                setMargins(dp(10), 0, 0, dp(9))
+            })
+        }
+        head.addView(TextView(this).apply {
+            text = "×"
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = roundBg(0x40000000, dp(14).toFloat())
+            setOnClickListener { dismissSheet(); closeTab(idx) }
+        }, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END).apply {
+            setMargins(0, dp(10), dp(10), 0)
+        })
+        card.addView(head, LinearLayout.LayoutParams(MATCH_PARENT, dp(72)))
+
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+        }
+        info.addView(TextView(this).apply {
+            text = label
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(c.fg)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        info.addView(TextView(this).apply {
+            text = if (tab.isPrivate) "[Privat] $host" else host
+            textSize = 11f
+            setTextColor(c.muted)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(3), 0, 0)
+        })
+        card.addView(info, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        if (tab.loading) {
+            card.addView(View(this).apply {
+                background = roundBg(c.accent, dp(2).toFloat())
+            }, LinearLayout.LayoutParams(MATCH_PARENT, dp(3)))
+        }
+        return card
+    }
+
+    private fun showTabsDialog() {
+        dismissSheet()
+        val c = sheetColors()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = sheetBg(c.sheet)
+            setPadding(0, dp(8), 0, dp(10))
+        }
+        root.addView(sheetHandle(c))
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(2), dp(18), dp(12))
+        }
+        header.addView(TextView(this).apply {
+            text = "Tab"
+            textSize = 21f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(c.fg)
+        })
+        header.addView(TextView(this).apply {
+            text = tabs.size.toString()
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(c.accent)
+            background = roundBg(blend(c.sheet, c.accent, 0.16f), dp(10).toFloat())
+            setPadding(dp(9), dp(2), dp(9), dp(2))
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(8) })
+        header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        header.addView(TextView(this).apply {
+            text = if (privMode()) "Mode privat" else "Ketuk untuk berpindah"
+            textSize = 11.5f
+            setTextColor(c.muted)
+        })
+        root.addView(header)
+
+        val grid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, dp(14), dp(4))
+        }
+        val cards = mutableListOf<View>()
+        tabs.forEachIndexed { idx, tab ->
+            if (idx % 2 == 0) {
+                grid.addView(LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL },
+                    LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
+            val row = grid.getChildAt(grid.childCount - 1) as LinearLayout
+            row.addView(tabCard(tab, idx, c),
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                    if (idx % 2 == 0) rightMargin = dp(5) else leftMargin = dp(5)
+                }
+            )
+            cards.add((row.getChildAt(row.childCount - 1)))
+        }
+        root.addView(
+            MaxScrollView(this, (resources.displayMetrics.heightPixels * 0.58).toInt()).apply {
+                addView(grid)
+                isVerticalScrollBarEnabled = false
+            },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        )
+
+        val div = View(this).apply { setBackgroundColor(c.line) }
+        root.addView(div, LinearLayout.LayoutParams(MATCH_PARENT, dp(1)).apply {
+            setMargins(dp(18), dp(6), dp(18), dp(10))
+        })
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(14), 0, dp(14), dp(2))
+        }
+        actions.addView(chipButton("+ Tab baru", true, c) {
+            newTab(HOME_URL, isPrivate = privMode(), select = true)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.2f).apply { rightMargin = dp(6) })
         if (!privMode()) {
-            rows.add(SheetRow("+ Jendela privat") { launchPrivate(null) })
+            actions.addView(chipButton("+ Privat", false, c) { launchPrivate(null) },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
         }
         if (tabs.size > 1) {
-            rows.add(SheetRow("Tutup semua tab") {
+            actions.addView(chipButton("Tutup lain", false, c) {
                 val keep = currentTab()
-                tabs.toList().forEachIndexed { i, t ->
+                tabs.toList().forEach { t ->
                     if (t !== keep) {
                         try { t.webView.destroy() } catch (_: Exception) {}
                     }
                 }
                 tabs.clear()
-                val url = keep?.url ?: HOME_URL
-                activeTabIndex = -1
+                val keepTab = keep ?: return@chipButton
+                tabs.add(keepTab)
+                activeTabIndex = 0
                 binding.webContainer.removeAllViews()
-                newTab(url, isPrivate = privMode(), select = true)
+                mountTab(keepTab)
+                refreshToolbar()
+                saveTabsNow()
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                if (!privMode()) rightMargin = dp(6)
             })
         }
-        showSheet("Tab (${tabs.size})", rows)
+        root.addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        cards.forEach { card ->
+            card.alpha = 0f
+            card.translationY = dp(14).toFloat()
+            card.scaleX = 0.94f
+            card.scaleY = 0.94f
+        }
+        showCustomSheet(root, ViewGroup.LayoutParams.WRAP_CONTENT)
+        root.post {
+            cards.forEachIndexed { i, card ->
+                card.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                    .setStartDelay(i * 35L).setDuration(230)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            }
+        }
     }
 
     // ------------------------------------------------------------------ bookmark

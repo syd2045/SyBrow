@@ -11,3 +11,4 @@ refapk_tmp/
 release.jks
 keystore.properties
 screet.txt
+*.zip

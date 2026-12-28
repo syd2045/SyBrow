@@ -1,55 +1,68 @@
-# SyBrow (Clean WebView Build)
+# SyBrow
 
-Browser Android ringan berbasis system `WebView`, dengan antarmuka ala Google
-Chrome Android (omnibox atas berbentuk kotak membulat + bilah navigasi bawah):
-- Multi-tab dengan penomoran tab; tekan lama tautan untuk buka di tab baru / tab privat
-- Mode privat (cookie dan penyimpanan terpisah, lihat catatan)
-- Beranda ala New Tab: kolom pencarian, situs sering dikunjungi, bookmark, riwayat
-- Saran alamat dari riwayat/bookmark lokal + DuckDuckGo
-- AdBlock ringan berbasis daftar host yang tertanam di kode
-- Picture-in-Picture otomatis, video layar penuh, unggah dan unduh file
-- Kunci aplikasi opsional (PIN / biometrik sistem), tombol panik & layar samar
-- Pembaruan in-app dari GitHub Releases
+Browser Android ringan berbasis `WebView` sistem. Proyek ini tidak memakai
+library pihak ketiga: antarmuka dan logikanya ditulis dengan framework Android
+dan Kotlin, sehingga ukuran APK tetap kecil.
 
-Fitur pindai (QR, video, folder video) dan fitur jarang dipakai lainnya sengaja
-tidak disertakan agar aplikasi tetap ringan tanpa library eksternal.
+Tampilannya mengikuti pola Chrome Android — omnibox membulat di atas dan bilah
+navigasi di bawah — dengan beranda ala tab baru yang menampilkan foto online
+berganti otomatis, situs sering dikunjungi, bookmark, dan riwayat.
 
-Catatan mode privat: isolasi penuh membutuhkan Android System WebView yang
-mendukung multi-profile. Jika tidak didukung, cookie diblokir selama tab privat
-aktif, tetapi cache masih dipakai bersama. Aplikasi menampilkan peringatannya.
+## Tampilan
 
-## Build lokal
+| Beranda | Menu cepat | Pengaturan |
+| :---: | :---: | :---: |
+| <img src="image/beranda.jpg" alt="Beranda SyBrow" width="200"> | <img src="image/menu.jpg" alt="Menu cepat" width="200"> | <img src="image/pengaturan.jpg" alt="Pengaturan" width="200"> |
+| <img src="image/tab.jpg" alt="Daftar tab" width="200"> | <img src="image/beranda-slideshow.jpg" alt="Foto beranda berganti otomatis" width="200"> | |
 
-Kebutuhan: JDK 17, Android SDK (platform 34), internet saat build pertama.
+## Fitur
+
+- Multi-tab dalam tampilan kartu; jendela privat berjalan di proses terpisah
+- Omnibox dengan saran dari riwayat, bookmark, dan DuckDuckGo, dilengkapi tombol salin tautan
+- Pull-to-refresh, cari di halaman, mode desktop, unggah dan unduh file, serta Picture-in-Picture otomatis
+- Blokir iklan berbasis daftar host yang tertanam di kode
+- Menu cepat bergrid dan pengaturan bertab dengan sakelar langsung (mesin pencari, ukuran teks, tema, dan privasi)
+- Kunci aplikasi opsional (PIN / biometrik), tombol panik, dan layar samar
+- Pembaruan dalam aplikasi dari GitHub Releases
+
+Fitur pemindaian QR dan beberapa utilitas yang jarang dipakai sengaja tidak
+disertakan agar aplikasi tetap ringan.
+
+### Catatan mode privat
+
+Isolasi penuh bergantung pada dukungan multi-profil di Android System WebView.
+Pada perangkat yang tidak mendukungnya, cookie diblokir selama tab privat aktif,
+tetapi cache masih dipakai bersama. Aplikasi menampilkan pemberitahuan untuk
+kondisi ini.
+
+## Build
+
+Membutuhkan JDK 17 dan Android SDK dengan platform 34.
 
 ```bash
 export ANDROID_HOME=/lokasi/android-sdk
-bash build.sh debug      # atau: bash build.sh release
+bash build.sh release
 ```
 
-Windows: buat `local.properties` berisi `sdk.dir=C\:\\Users\\NAMA\\AppData\\Local\\Android\\Sdk`,
-lalu jalankan `gradlew.bat assembleDebug`.
+Untuk build debug, jalankan `bash build.sh debug`. Di Windows, isi
+`local.properties` dengan `sdk.dir=...` lalu jalankan `gradlew.bat assembleRelease`.
 
 ### Termux
 
 ```bash
 pkg install openjdk-17 aapt2
-export ANDROID_HOME=$HOME/android-sdk   # SDK dengan platforms/android-34
+export ANDROID_HOME=$HOME/android-sdk
 bash build.sh debug
 ```
 
-Jika `aapt2` Termux gagal membaca `android-34/android.jar`, perbarui dengan `pkg upgrade`.
+Jika `aapt2` Termux gagal membaca `android-34/android.jar`, perbarui paketnya
+dengan `pkg upgrade`.
 
-## Tanda tangan release
+### Tanda tangan release
 
-Tanpa konfigurasi, APK release ditandatangani dengan debug key (bisa dipasang,
-tapi bukan untuk distribusi). Untuk key sendiri:
-
-```bash
-keytool -genkey -v -keystore release.jks -alias sybrow -keyalg RSA -keysize 2048 -validity 10000
-```
-
-Buat `keystore.properties` di root proyek (jangan di-commit):
+Tanpa `keystore.properties`, APK release ditandatangani dengan kunci debug.
+Untuk distribusi, buat `release.jks` lalu buat `keystore.properties` di root
+proyek:
 
 ```properties
 storeFile=release.jks
@@ -58,7 +71,18 @@ keyAlias=sybrow
 keyPassword=...
 ```
 
+Kedua file tersebut tidak boleh di-commit.
+
 ## GitHub Actions
 
-Workflow **Build Android APK** menghasilkan artefak `SyBrow-APK`. Debug key di
-runner berubah setiap kali, sehingga APK baru tidak bisa menimpa yang lama.
+Workflow **Build Android APK** berjalan pada push ke `main` dan pada tag `v*`.
+Bila dipicu dari tag, workflow memeriksa kecocokan tag dengan `versionName`
+lalu menerbitkan APK ke GitHub Release. Rilis resmi memakai keystore dari secret
+`KEYSTORE_BASE64` dan `KEYSTORE_PROPERTIES` agar pembaruan in-app tetap dapat
+menimpa pemasangan sebelumnya.
+
+## Lisensi
+
+Kode ini boleh dimodifikasi dan didistribusikan ulang dengan syarat mencantumkan
+tautan ke repositori asal: https://github.com/syd2045/SyBrow . Ketentuan lengkap
+terdapat di berkas [LICENSE](LICENSE).

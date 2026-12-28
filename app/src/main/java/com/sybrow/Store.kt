@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CopyOnWriteArrayList
 
 data class Bookmark(
     var title: String,
@@ -62,7 +63,7 @@ class Store(context: Context) {
     }
 
     // ---------- Bookmark ----------
-    val bookmarks: MutableList<Bookmark> = mutableListOf()
+    val bookmarks: MutableList<Bookmark> = CopyOnWriteArrayList()
 
     init {
         val raw = sp.getString(KEY_BOOKMARKS, null) ?: ""
@@ -98,7 +99,7 @@ class Store(context: Context) {
     }
 
     // ---------- Riwayat ----------
-    val history: MutableList<HistoryItem> = mutableListOf()
+    val history: MutableList<HistoryItem> = CopyOnWriteArrayList()
 
     init {
         val raw = sp.getString(KEY_HISTORY, null) ?: ""

@@ -40,7 +40,11 @@ class SecurityKit(private val activity: Activity) {
     private var overlay: FrameLayout? = null
     private var stoppedAt: Long = 0L
     private var fails: Int = sp.getInt(KEY_FAILS, 0)
-    private var lockedUntil: Long = 0L
+    private var lockedUntil: Long = sp.getLong(KEY_LOCKED_UNTIL, 0L)
+    private var coldStart = true
+
+    /** Dipanggil sebelum layar kunci tampil, untuk menutup popup yang bisa menutupinya. */
+    var onLock: () -> Unit = {}
 
     /** Di-set MainActivity saat pemilih file/luar sedang terbuka (tenggang kunci). */
     var externalOpen: Boolean = false
@@ -63,8 +67,15 @@ class SecurityKit(private val activity: Activity) {
     }
 
     fun onResume() {
-        if (!hasPin) return
+        val fresh = coldStart
+        coldStart = false
+        if (!hasPin) {
+            stoppedAt = 0L
+            return
+        }
         if (overlay != null) return
+        // Resume tanpa onStop (mis. dialog izin) bukan berarti aplikasi ditinggalkan.
+        if (stoppedAt == 0L && !fresh) return
         val away = if (stoppedAt == 0L) Long.MAX_VALUE
         else System.currentTimeMillis() - stoppedAt
         if (away > graceMs && !externalOpen) {
@@ -188,6 +199,7 @@ class SecurityKit(private val activity: Activity) {
     // ---------- Layar kunci ----------
     fun showLock() {
         if (!hasPin || overlay != null || activity.isFinishing) return
+        onLock()
         val p = Palette.of(Store(activity).dark)
         val root = FrameLayout(activity).apply {
             isClickable = true
@@ -263,6 +275,7 @@ class SecurityKit(private val activity: Activity) {
                 shake(field)
                 if (fails >= 5) {
                     lockedUntil = now + 30_000L
+                    sp.edit().putLong(KEY_LOCKED_UNTIL, lockedUntil).apply()
                     error.text = "Terlalu banyak percobaan. Coba lagi dalam 30 detik"
                 } else {
                     error.text = "PIN salah. Coba lagi."
@@ -485,5 +498,6 @@ class SecurityKit(private val activity: Activity) {
         private const val KEY_GRACE_MS = "grace_ms"
         private const val KEY_BIO = "bio_enabled"
         private const val KEY_FAILS = "pin_fails"
+        private const val KEY_LOCKED_UNTIL = "pin_locked_until"
     }
 }

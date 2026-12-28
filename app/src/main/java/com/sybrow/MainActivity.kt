@@ -80,14 +80,14 @@ data class BrowserTab(
     var loading: Boolean = false,
     var progress: Int = 0,
     var desktop: Boolean = false,
-    var hasVideo: Boolean = false,
-    var errorShownFor: String = ""
+    var hasVideo: Boolean = false
 )
 
 private data class SheetRow(
     val label: String,
     val sub: String = "",
     val divider: Boolean = false,
+    val selected: Boolean = false,
     val delete: (() -> Unit)? = null,
     val action: () -> Unit = {}
 )
@@ -107,6 +107,8 @@ private const val DESKTOP_UA =
 private const val RC_FILE = 41
 private const val RC_STORAGE = 42
 private const val RC_SITE_PERM = 45
+private const val RC_LOCATION = 46
+private const val ERROR_TITLE = "Halaman tidak dapat dijangkau"
 
 open class MainActivity : Activity() {
 
@@ -124,6 +126,7 @@ open class MainActivity : Activity() {
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingDownload: PendingDownload? = null
     private var pendingSiteRequest: PermissionRequest? = null
+    private var pendingGeo: Pair<String?, GeolocationPermissions.Callback>? = null
 
     // Panik
     private var panicOverlay: View? = null
@@ -144,6 +147,7 @@ open class MainActivity : Activity() {
     private var sheetDim: View? = null
     private var webViewFailWarned = false
     private var lastTabCount = -1
+    private lateinit var pull: PullToRefresh
 
     open fun isPrivMode(): Boolean = false
     private fun privMode(): Boolean = isPrivMode()
@@ -166,9 +170,24 @@ open class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        if (!privMode()) sec = SecurityKit(this)
+        if (!privMode()) sec = SecurityKit(this).also {
+            it.onLock = {
+                dismissSheet()
+                closeFind()
+                openDialog?.cancel(); openDialog = null
+                exitFullscreen()
+            }
+        }
 
         setupToolbar()
+        pull = PullToRefresh(
+            this,
+            binding.webContainer,
+            onRefresh = { currentTab()?.webView?.reload() }
+        ) {
+            binding.suggestBox.visibility != View.VISIBLE &&
+                sheetPopup?.isShowing != true && !binding.etUrl.hasFocus()
+        }
         applyDark()
 
         val intentUrl = webUrlFrom(intent)
@@ -180,15 +199,17 @@ open class MainActivity : Activity() {
             privMode() -> newTab(intentUrl ?: HOME_URL, isPrivate = true, select = true)
             !savedState.isNullOrEmpty() -> {
                 savedState.forEach { newTab(it, isPrivate = false, select = false) }
-                val act = (savedInstanceState.getInt(STATE_ACTIVE, 0)).coerceIn(0, tabs.lastIndex)
-                switchToTab(act)
+                val act = savedInstanceState?.getInt(STATE_ACTIVE, 0) ?: 0
+                if (tabs.isNotEmpty()) switchToTab(act.coerceIn(0, tabs.lastIndex))
             }
-            intentUrl != null -> newTab(intentUrl, isPrivate = false, select = true)
-            storedUrls.isNotEmpty() -> {
+            else -> {
                 storedUrls.forEach { newTab(it, isPrivate = false, select = false) }
-                switchToTab(storedActive.coerceIn(0, tabs.lastIndex))
+                when {
+                    intentUrl != null -> newTab(intentUrl, isPrivate = false, select = true)
+                    tabs.isNotEmpty() -> switchToTab(storedActive.coerceIn(0, tabs.lastIndex))
+                    else -> newTab(HOME_URL, isPrivate = false, select = true)
+                }
             }
-            else -> newTab(HOME_URL, isPrivate = false, select = true)
         }
 
         maybeWarnWebView()
@@ -216,13 +237,13 @@ open class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         currentTab()?.webView?.onResume()
-        sec?.externalOpen = fileCallback != null
         sec?.onResume()
+        sec?.externalOpen = fileCallback != null
     }
 
     override fun onPause() {
         super.onPause()
-        currentTab()?.webView?.onPause()
+        if (!isInPictureInPictureMode) currentTab()?.webView?.onPause()
     }
 
     override fun onStop() {
@@ -288,7 +309,7 @@ open class MainActivity : Activity() {
         binding.topBar.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
         binding.bottomBar.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
         binding.suggestBox.visibility = View.GONE
-        if (!isInPictureInPictureMode) refreshToolbar()
+        if (isInPictureInPictureMode) sec?.onStop() else refreshToolbar()
     }
 
     override fun onUserLeaveHint() {
@@ -307,7 +328,6 @@ open class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == RC_FILE) {
-            sec?.externalOpen = false
             var uris: Array<Uri>? = null
             if (resultCode == RESULT_OK && data != null) {
                 val clip = data.clipData
@@ -346,18 +366,13 @@ open class MainActivity : Activity() {
             RC_SITE_PERM -> {
                 val req = pendingSiteRequest
                 pendingSiteRequest = null
-                if (req != null) {
-                    val okRes = req.resources.filter { res ->
-                        when (res) {
-                            PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
-                                granted(Manifest.permission.CAMERA)
-                            PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
-                                granted(Manifest.permission.RECORD_AUDIO)
-                            else -> false
-                        }
-                    }.toTypedArray()
-                    if (okRes.isNotEmpty()) req.grant(okRes) else req.deny()
+                if (req != null) finishSiteRequest(req)
+            }
+            RC_LOCATION -> {
+                pendingGeo?.let { (origin, callback) ->
+                    callback.invoke(origin, hasLocationPerm(), false)
                 }
+                pendingGeo = null
             }
         }
     }
@@ -371,7 +386,7 @@ open class MainActivity : Activity() {
         binding.topBar.setBackgroundColor(c.toolbar)
         binding.bottomBar.background = bottomBarBg(c)
         binding.bottomDivider.setBackgroundColor(c.line)
-        binding.addressPill.background = roundBg(c.omnibox, dp(23).toFloat()).apply {
+        binding.addressPill.background = roundBg(c.omnibox, dp(24).toFloat()).apply {
             setStroke(dp(1), c.line)
         }
         binding.suggestBox.background = suggestBg(c)
@@ -380,13 +395,17 @@ open class MainActivity : Activity() {
             ColorStateList.valueOf(Color.TRANSPARENT)
         binding.etUrl.setTextColor(c.fg)
         binding.etUrl.setHintTextColor(c.hint)
-        binding.btnTabs.background = roundBg(blend(c.omnibox, c.accent, 0.18f), dp(9).toFloat()).apply {
+        binding.privBadge.background = roundBg(blend(c.omnibox, c.danger, 0.22f), dp(11).toFloat())
+        binding.privBadge.setTextColor(c.danger)
+        binding.privBadge.visibility = if (privMode()) View.VISIBLE else View.GONE
+        binding.btnTabs.background = roundBg(blend(c.omnibox, c.accent, 0.18f), dp(12).toFloat()).apply {
             setStroke(dp(2), c.accent)
         }
         binding.btnTabs.setTextColor(c.accent)
 
         tintIcon(binding.imgSite, c.icon)
         tintIcon(binding.btnClear, c.icon)
+        tintIcon(binding.btnCopy, c.icon)
         tintIcon(binding.btnReload, c.icon)
         tintIcon(binding.btnBookmark, c.icon)
         tintIcon(binding.btnBack, c.icon)
@@ -394,6 +413,7 @@ open class MainActivity : Activity() {
         tintIcon(binding.btnHome, c.icon)
         tintIcon(binding.btnMenu, c.icon)
         tintIcon(binding.btnPanic, c.danger)
+        if (::pull.isInitialized) pull.applyTheme(c)
 
         applySystemBars()
         updatePanicButton()
@@ -462,6 +482,10 @@ open class MainActivity : Activity() {
 
     private fun sheetColors(): Palette = c()
 
+    internal fun showSheetView(root: View, height: Int) = showCustomSheet(root, height)
+    internal fun dismissSheetView() = dismissSheet()
+    internal fun sheetPalette(): Palette = c()
+
     private fun rippleRow(color: Int): RippleDrawable =
         RippleDrawable(ColorStateList.valueOf(color), null, null)
 
@@ -472,11 +496,11 @@ open class MainActivity : Activity() {
             popup?.dismiss()
         } catch (_: Exception) {
         }
-        hideDim()
+        hideDim(immediate = true)
     }
 
     private fun showDim() {
-        hideDim()
+        hideDim(immediate = true)
         val dim = View(this).apply {
             setBackgroundColor(Color.BLACK)
             alpha = 0f
@@ -494,13 +518,18 @@ open class MainActivity : Activity() {
         dim.animate().alpha(0.4f).setDuration(200).start()
     }
 
-    private fun hideDim() {
+    private fun hideDim(immediate: Boolean = false) {
         val dim = sheetDim ?: return
         sheetDim = null
         try {
-            dim.animate().alpha(0f).setDuration(160)
-                .withEndAction { (window.decorView as? ViewGroup)?.removeView(dim) }
-                .start()
+            dim.animate().cancel()
+            if (immediate) {
+                (window.decorView as? ViewGroup)?.removeView(dim)
+            } else {
+                dim.animate().alpha(0f).setDuration(160)
+                    .withEndAction { (window.decorView as? ViewGroup)?.removeView(dim) }
+                    .start()
+            }
         } catch (_: Exception) {
             (window.decorView as? ViewGroup)?.removeView(dim)
         }
@@ -577,6 +606,15 @@ open class MainActivity : Activity() {
                 })
             }
             line.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (row.selected) {
+                line.addView(ImageView(this).apply {
+                    setImageResource(R.drawable.ic_check)
+                    val lp = LinearLayout.LayoutParams(dp(18), dp(18))
+                    lp.rightMargin = dp(12)
+                    layoutParams = lp
+                    tintIcon(this, c.accent)
+                })
+            }
             val del = row.delete
             if (del != null) {
                 line.addView(TextView(this).apply {
@@ -604,6 +642,7 @@ open class MainActivity : Activity() {
     }
 
     private fun showCustomSheet(root: View, height: Int) {
+        dismissSheet()
         val popup = PopupWindow(root, ViewGroup.LayoutParams.MATCH_PARENT, height, true)
         popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         popup.isOutsideTouchable = true
@@ -614,12 +653,25 @@ open class MainActivity : Activity() {
         }
         popup.animationStyle = R.style.SyBrowSheetAnim
         popup.setOnDismissListener {
-            hideDim()
-            if (sheetPopup === popup) sheetPopup = null
+            if (sheetPopup === popup) {
+                sheetPopup = null
+                hideDim(immediate = true)
+            }
         }
         sheetPopup = popup
-        showDim()
-        popup.showAtLocation(binding.root, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0)
+        // Tunda satu frame supaya event sentuhan penutup sheet lama tidak
+        // langsung dianggap outside-touch pada sheet yang baru muncul.
+        // Pakai view yang sudah terpasang: post() pada view lepas menunggu sampai dipasang.
+        binding.root.post {
+            if (sheetPopup === popup && !isFinishing) {
+                showDim()
+                try {
+                    popup.showAtLocation(binding.root, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, 0)
+                } catch (_: Exception) {
+                    dismissSheet()
+                }
+            }
+        }
     }
 
     private fun applyWebPrefs(wv: WebView) {
@@ -711,6 +763,7 @@ open class MainActivity : Activity() {
             updateOmniboxButtons()
         }
         binding.btnReload.setOnClickListener { reloadOrStop() }
+        binding.btnCopy.setOnClickListener { copyUrl() }
         binding.btnBookmark.setOnClickListener { toggleBookmark() }
         binding.btnPanic.setOnClickListener { panic() }
         binding.btnBack.setOnClickListener {
@@ -733,6 +786,20 @@ open class MainActivity : Activity() {
         binding.btnClear.visibility = if (focused && hasText) View.VISIBLE else View.GONE
         binding.btnReload.visibility = if (focused) View.GONE else View.VISIBLE
         updateBookmarkButton()
+        updateCopyButton()
+    }
+
+    private fun updateCopyButton() {
+        val tab = currentTab()
+        binding.btnCopy.visibility = if (!binding.etUrl.hasFocus() && tab != null &&
+            tab.url.startsWith("http") && !tab.url.contains(DASHBOARD_HOST)
+        ) View.VISIBLE else View.GONE
+    }
+
+    private fun copyUrl() {
+        val url = currentTab()?.url.orEmpty()
+        if (url.isBlank()) return
+        copyText("Tautan", url)
     }
 
     private fun updateBookmarkButton() {
@@ -786,7 +853,16 @@ open class MainActivity : Activity() {
             else -> R.drawable.ic_globe
         })
         binding.progressBar.progress = tab.progress
-        binding.progressBar.visibility = if (tab.loading) View.VISIBLE else View.GONE
+        if (tab.loading) {
+            binding.progressBar.animate().cancel()
+            binding.progressBar.alpha = 1f
+            binding.progressBar.visibility = View.VISIBLE
+        } else if (binding.progressBar.visibility == View.VISIBLE) {
+            binding.progressBar.animate().cancel()
+            binding.progressBar.animate().alpha(0f).setDuration(160)
+                .withEndAction { binding.progressBar.visibility = View.GONE }.start()
+        }
+        binding.privBadge.visibility = if (privMode()) View.VISIBLE else View.GONE
         binding.btnTabs.text = tabs.size.toString()
         if (lastTabCount != -1 && lastTabCount != tabs.size) {
             binding.btnTabs.animate().cancel()
@@ -880,6 +956,7 @@ open class MainActivity : Activity() {
         if (private) {
             try { CookieManager.getInstance().setAcceptCookie(false) } catch (_: Exception) {}
         }
+        pull.attach(wv)
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -888,7 +965,7 @@ open class MainActivity : Activity() {
             ): WebResourceResponse? {
                 val uri = request?.url ?: return null
                 if (uri.host == DASHBOARD_HOST) return dashboardResponse(uri)
-                if (!privMode() && store.adblock && !request.isForMainFrame &&
+                if (store.adblock && !request.isForMainFrame &&
                     AdBlock.isAd(uri.toString())
                 ) {
                     return AdBlock.emptyResponse()
@@ -931,17 +1008,19 @@ open class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                if (tab === currentTab()) pull.finishRefresh()
                 tab.loading = false
                 if (!pageUrl.isNullOrBlank()) tab.url = pageUrl
                 if (tab === currentTab()) refreshToolbar()
                 val isDash = pageUrl?.contains(DASHBOARD_HOST) == true
                 if (!tab.isPrivate && !privMode() && !isDash && !pageUrl.isNullOrBlank() &&
+                    view?.title != ERROR_TITLE &&
                     (pageUrl.startsWith("http://") || pageUrl.startsWith("https://"))
                 ) {
                     store.addHistory(view?.title?.takeIf { it.isNotBlank() } ?: pageUrl, pageUrl)
                 }
                 if (!isDash && pageUrl?.startsWith("http") == true) {
-                    if (store.adblock && !privMode()) {
+                    if (store.adblock) {
                         view?.evaluateJavascript(AdBlock.CSS_JS, null)
                         if (pageUrl.contains("youtube.com")) {
                             view?.evaluateJavascript(AdBlock.YT_JS, null)
@@ -962,11 +1041,11 @@ open class MainActivity : Activity() {
             ) {
                 if (request?.isForMainFrame == true && view != null) {
                     val failing = request.url?.toString() ?: ""
-                    if (failing.contains(DASHBOARD_HOST) || tab.errorShownFor == failing) return
-                    tab.errorShownFor = failing
+                    if (failing.contains(DASHBOARD_HOST)) return
+                    if (tab === currentTab()) pull.finishRefresh()
                     val desc = error?.description?.toString() ?: "Tidak terjangkau"
                     view.loadDataWithBaseURL(
-                        null, errorHtml(failing, desc), "text/html", "UTF-8", null
+                        failing, errorHtml(failing, desc), "text/html", "UTF-8", failing
                     )
                 }
             }
@@ -1079,23 +1158,27 @@ open class MainActivity : Activity() {
 
             override fun onPermissionRequest(request: PermissionRequest?) {
                 val req = request ?: return
-                if (req.resources.isEmpty()) {
+                val wanted = req.resources.filter {
+                    it == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
+                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+                        it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                }.toTypedArray()
+                if (wanted.isEmpty()) {
                     req.deny()
                     return
                 }
-                val need = mutableListOf<String>()
-                if (req.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) &&
-                    checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
-                ) need.add(Manifest.permission.CAMERA)
-                if (req.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) &&
-                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-                ) need.add(Manifest.permission.RECORD_AUDIO)
-                if (need.isEmpty()) {
-                    req.grant(req.resources)
-                } else {
-                    pendingSiteRequest = req
-                    requestPermissions(need.toTypedArray(), RC_SITE_PERM)
+                if (wanted.all { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }) {
+                    req.grant(wanted)
+                    return
                 }
+                showDialog(
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Izin kamera/mikrofon")
+                        .setMessage("Situs ${req.origin} meminta akses kamera atau mikrofon.")
+                        .setPositiveButton("Izinkan") { _, _ -> grantSiteRequest(req) }
+                        .setNegativeButton("Tolak") { _, _ -> req.deny() }
+                        .setOnCancelListener { req.deny() }
+                )
             }
 
             override fun onGeolocationPermissionsShowPrompt(
@@ -1107,8 +1190,9 @@ open class MainActivity : Activity() {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("Izin lokasi")
                         .setMessage("Situs ${origin ?: ""} meminta akses lokasi.")
-                        .setPositiveButton("Izinkan") { _, _ -> callback.invoke(origin, true, false) }
+                        .setPositiveButton("Izinkan") { _, _ -> grantLocation(origin, callback) }
                         .setNegativeButton("Tolak") { _, _ -> callback.invoke(origin, false, false) }
+                        .setOnCancelListener { callback.invoke(origin, false, false) }
                 )
             }
         }
@@ -1132,6 +1216,57 @@ open class MainActivity : Activity() {
         return tab
     }
 
+    private fun hasPerm(perm: String): Boolean =
+        checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+
+    private fun grantSiteRequest(req: PermissionRequest) {
+        val need = mutableListOf<String>()
+        if (req.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) &&
+            !hasPerm(Manifest.permission.CAMERA)
+        ) need.add(Manifest.permission.CAMERA)
+        if (req.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) &&
+            !hasPerm(Manifest.permission.RECORD_AUDIO)
+        ) need.add(Manifest.permission.RECORD_AUDIO)
+        if (need.isEmpty()) {
+            finishSiteRequest(req)
+        } else {
+            pendingSiteRequest?.deny()
+            pendingSiteRequest = req
+            requestPermissions(need.toTypedArray(), RC_SITE_PERM)
+        }
+    }
+
+    private fun finishSiteRequest(req: PermissionRequest) {
+        val ok = req.resources.filter {
+            when (it) {
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> hasPerm(Manifest.permission.CAMERA)
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> hasPerm(Manifest.permission.RECORD_AUDIO)
+                PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> true
+                else -> false
+            }
+        }.toTypedArray()
+        if (ok.isNotEmpty()) req.grant(ok) else req.deny()
+    }
+
+    private fun hasLocationPerm(): Boolean =
+        hasPerm(Manifest.permission.ACCESS_FINE_LOCATION) ||
+            hasPerm(Manifest.permission.ACCESS_COARSE_LOCATION)
+
+    private fun grantLocation(origin: String?, callback: GeolocationPermissions.Callback) {
+        if (hasLocationPerm()) {
+            callback.invoke(origin, true, false)
+        } else {
+            pendingGeo = origin to callback
+            requestPermissions(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ),
+                RC_LOCATION
+            )
+        }
+    }
+
     private fun launchPrivate(url: String?) {
         val intent = Intent(this, PrivateActivity::class.java).apply {
             if (!url.isNullOrBlank()) putExtra(PrivateActivity.EXTRA_URL, url)
@@ -1148,6 +1283,7 @@ open class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        pull.reattach()
     }
 
     private fun switchToTab(index: Int) {
@@ -1166,6 +1302,7 @@ open class MainActivity : Activity() {
 
     private fun closeTab(index: Int) {
         if (index !in tabs.indices) return
+        val current = currentTab()
         val removed = tabs.removeAt(index)
         try { binding.webContainer.removeView(removed.webView) } catch (_: Exception) {}
         try { removed.webView.destroy() } catch (_: Exception) {}
@@ -1173,7 +1310,8 @@ open class MainActivity : Activity() {
             activeTabIndex = -1
             newTab(HOME_URL, isPrivate = privMode(), select = true)
         } else {
-            val next = (index - 1).coerceAtLeast(0).coerceAtMost(tabs.lastIndex)
+            val next = if (current != null && current !== removed) tabs.indexOf(current)
+            else (index - 1).coerceIn(0, tabs.lastIndex)
             activeTabIndex = -1
             switchToTab(next)
         }
@@ -1196,15 +1334,18 @@ open class MainActivity : Activity() {
     private fun loadInput(raw: String) {
         val clean = raw.trim().removePrefix("[PRIVAT] ").trim()
         if (clean.isEmpty()) return
+        currentTab()?.webView?.loadUrl(resolveInput(clean))
+    }
+
+    private fun resolveInput(clean: String): String {
         val hasSpace = clean.contains(" ")
-        val targetUrl = when {
+        return when {
             clean.startsWith("http://", true) || clean.startsWith("https://", true) -> clean
             !hasSpace && (clean == "localhost" || clean.startsWith("localhost:") ||
                 clean.startsWith("localhost/")) -> "http://$clean"
             !hasSpace && Patterns.WEB_URL.matcher(clean).matches() -> "https://$clean"
             else -> store.searchUrl(clean)
         }
-        currentTab()?.webView?.loadUrl(targetUrl)
     }
 
     // ------------------------------------------------------------------ dashboard
@@ -1220,7 +1361,9 @@ open class MainActivity : Activity() {
         }
         val html: String = when (path) {
             "/history" -> {
+                // Aksi hapus hanya sah dari tautan halaman riwayat sendiri.
                 val a = uri.getQueryParameter("a")
+                    ?.takeIf { uri.getQueryParameter("t") == Greeting.actionToken }
                 when (a) {
                     "clear" -> {
                         if (!privMode()) store.clearHistory()
@@ -1243,7 +1386,9 @@ open class MainActivity : Activity() {
             else -> {
                 val q = uri.getQueryParameter("q")
                 if (!q.isNullOrBlank() && path == "/") {
-                    val target = store.searchUrl(q)
+                    // Uri.encode tidak meng-escape apostrof, yang memutus string JS/HTML.
+                    val target = resolveInput(q.trim())
+                        .replace("'", "%27").replace("\"", "%22").replace("<", "%3C")
                     "<!doctype html><meta charset='utf-8'><meta http-equiv='refresh' content='0;url=$target'><script>location.replace('$target')</script>"
                 } else {
                     Greeting.page(isDark(), store.bookmarks, store.history, WallpaperKit.snapshot(this))
@@ -1270,7 +1415,7 @@ open class MainActivity : Activity() {
         return """
             <!doctype html><html><head><meta charset='utf-8'>
             <meta name='viewport' content='width=device-width,initial-scale=1'>
-            <title>Halaman tidak dapat dijangkau</title>
+            <title>$ERROR_TITLE</title>
             <style>
             :root{color-scheme:${if (isDark()) "dark" else "light"}}
             body{margin:0;font-family:Roboto,Arial,sans-serif;background:${hex(c.toolbar)};
@@ -1284,7 +1429,7 @@ open class MainActivity : Activity() {
             </style></head><body>
             <h1>Halaman tidak dapat dijangkau</h1>
             <p>${Greeting.esc(url)}</p><p>${Greeting.esc(desc)}</p>
-            <a href='javascript:location.reload()'>Muat ulang</a>
+            <a href='${Greeting.esc(url)}'>Muat ulang</a>
             </body></html>
         """.trimIndent()
     }
@@ -1381,26 +1526,38 @@ open class MainActivity : Activity() {
 
     private fun showOverflowMenu() {
         val tab = currentTab()
-        val bookmarked = tab?.let { store.isBookmarked(it.url) } ?: false
-        val rows = mutableListOf(
-            SheetRow("Tab baru") { newTab(HOME_URL, isPrivate = privMode(), select = true) }
-        )
-        if (!privMode()) {
-            rows.add(SheetRow("Jendela privat baru") { launchPrivate(null) })
+        val isWeb = tab != null && tab.url.startsWith("http") && !tab.url.contains(DASHBOARD_HOST)
+        val siteIcon = when {
+            !isWeb -> R.drawable.ic_search
+            tab!!.url.startsWith("https://", true) -> R.drawable.ic_lock
+            else -> R.drawable.ic_globe
         }
-        rows.add(SheetRow(if (bookmarked) "Hapus bookmark" else "Tambahkan bookmark") {
-            toggleBookmark()
-        })
-        rows.add(SheetRow("Riwayat") { currentTab()?.webView?.loadUrl("https://dashboard.local/history") })
-        rows.add(SheetRow("Unduhan") { showDownloads() })
-        rows.add(SheetRow("Cari di halaman") { showFind() })
-        rows.add(SheetRow(if (tab?.desktop == true) "● Mode desktop" else "Mode desktop") {
-            toggleDesktop()
-        })
-        rows.add(SheetRow("Bagikan") { currentTab()?.let { shareText(it.title, it.url) } })
-        rows.add(SheetRow("", divider = true))
-        rows.add(SheetRow("Pengaturan") { showSettings() })
-        showSheet("Menu", rows)
+        val siteLabel = if (!isWeb) "Beranda SyBrow"
+        else try {
+            Uri.parse(tab!!.url).host?.removePrefix("www.") ?: tab.title
+        } catch (_: Exception) {
+            tab!!.title
+        }
+        MenuSheet.show(
+            host = this,
+            siteLabel = siteLabel,
+            siteIconRes = siteIcon,
+            privateMode = privMode(),
+            isBookmarked = { tab?.let { store.isBookmarked(it.url) } ?: false },
+            isDesktop = { tab?.desktop == true },
+            actions = MenuSheet.Actions(
+                onNewTab = { newTab(HOME_URL, isPrivate = privMode(), select = true) },
+                onPrivate = { launchPrivate(null) },
+                onBookmark = { toggleBookmark() },
+                onShare = { currentTab()?.let { shareText(it.title, it.url) } },
+                onFind = { showFind() },
+                onHistory = { currentTab()?.webView?.loadUrl("https://dashboard.local/history") },
+                onDownloads = { showDownloads() },
+                onDesktop = { toggleDesktop() },
+                onSettings = { showSettings() },
+                onAbout = { showAbout() }
+            )
+        )
     }
 
     private fun reloadOrStop() {
@@ -1935,8 +2092,8 @@ open class MainActivity : Activity() {
             } catch (_: Exception) {
                 list = emptyList()
             }
-            val merged = (localSuggestions(q) + list).distinctBy { it.lowercase() }
             runOnUiThread {
+                val merged = (localSuggestions(q) + list).distinctBy { it.lowercase() }
                 if (token == suggestToken && !isFinishing && binding.etUrl.hasFocus()) {
                     showSuggest(merged.take(6))
                 }
@@ -1990,6 +2147,7 @@ open class MainActivity : Activity() {
     }
 
     private fun hideSuggest() {
+        suggestRunnable?.let { suggestHandler.removeCallbacks(it) }
         binding.suggestBox.removeAllViews()
         binding.suggestBox.visibility = View.GONE
         suggestToken++
@@ -1998,88 +2156,61 @@ open class MainActivity : Activity() {
     // ------------------------------------------------------------------ pengaturan
 
     private fun showSettings() {
-        val c = sheetColors()
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun divider() {
-            val div = View(this).apply { setBackgroundColor(c.line) }
-            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
-            lp.setMargins(dp(20), dp(8), dp(20), dp(8))
-            box.addView(div, lp)
-        }
-        fun row(label: () -> String, closeAfter: Boolean = false, action: () -> Unit) {
-            val tv = TextView(this).apply {
-                text = label()
-                textSize = 15f
-                setTextColor(c.fg)
-                setPadding(dp(20), dp(13), dp(20), dp(13))
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                background = rippleRow(c.line)
-            }
-            tv.setOnClickListener {
-                if (closeAfter) dismissSheet()
-                action()
-                tv.text = label()
-            }
-            box.addView(tv)
-        }
-        row({ "Mesin pencari: ${Store.engineNames.getOrElse(store.engine) { "Google" }}" }, closeAfter = true) {
-            pickEngine()
-        }
-        row({ "Ukuran teks: ${store.textZoom}%" }, closeAfter = true) { pickTextZoom() }
-        row({ "Blokir iklan: ${if (store.adblock) "Aktif" else "Nonaktif"}" }) {
-            store.adblock = !store.adblock
-            toast("Blokir iklan: ${if (store.adblock) "Aktif" else "Nonaktif"}")
-        }
-        row({ "Mode gelap situs: ${if (store.darkWeb) "Aktif" else "Nonaktif"}" }) {
-            store.darkWeb = !store.darkWeb
-            rebuildTabsForWebPrefs()
-        }
-        if (!privMode()) {
-            row({ "Tema gelap: ${if (store.dark) "Aktif" else "Nonaktif"}" }, closeAfter = true) {
-                store.dark = !store.dark
+        SettingsSheet.show(this, SettingsSheet.Actions(
+            isPrivate = { privMode() },
+            engineName = { Store.engineNames.getOrElse(store.engine) { "Google" } },
+            textZoom = { store.textZoom },
+            adblock = { store.adblock },
+            darkWeb = { store.darkWeb },
+            dark = { store.dark },
+            panicButton = { store.panicButton },
+            decoy = { store.decoy },
+            hasPanicPin = { sec?.hasPanicPin() == true },
+            autofillLabel = { autofillLabel() },
+            versionName = { versionName() },
+            webViewVersion = { webViewVersionName() },
+            onEngine = { dismissSheet(); pickEngine() },
+            onTextZoom = { dismissSheet(); pickTextZoom() },
+            onAdblock = { on ->
+                store.adblock = on
+                toast("Blokir iklan: ${if (on) "Aktif" else "Nonaktif"}")
+            },
+            onDarkWeb = { on ->
+                store.darkWeb = on
+                rebuildTabsForWebPrefs()
+            },
+            onDark = { on ->
+                store.dark = on
                 setTheme(themeFor(isDark()))
                 applyDark()
                 refreshToolbar()
                 reloadDashboardIfVisible()
                 showSettings() // gambar ulang sheet dengan warna baru
-            }
-        }
-        divider()
-        if (!privMode()) {
-            row({ "Pengaman" }, closeAfter = true) {
-                sec?.settings { applyDark(); refreshToolbar() }
-            }
-            row({ "Tombol panik dan layar samar" }, closeAfter = true) { showPanicSettings() }
-        }
-        row({ "Isi otomatis: ${autofillLabel()}" }, closeAfter = true) { openAutofillSettings() }
-        divider()
-        row({ "Bookmark" }, closeAfter = true) { showBookmarksDialog() }
-        row({ "Hapus data penjelajahan" }, closeAfter = true) { confirmClearData() }
-        row({ "Periksa pembaruan" }) { UpdateKit.check(this, manual = true) }
-        row({ "Tentang SyBrow" }, closeAfter = true) { showAbout() }
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = sheetBg(c.sheet)
-            setPadding(0, dp(8), 0, dp(10))
-        }
-        root.addView(View(this).apply {
-            background = roundBg(c.line, dp(2).toFloat())
-            val lp = LinearLayout.LayoutParams(dp(32), dp(4))
-            lp.gravity = Gravity.CENTER_HORIZONTAL
-            lp.bottomMargin = dp(8)
-            layoutParams = lp
-        })
-        root.addView(TextView(this).apply {
-            text = "Pengaturan"
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(c.fg)
-            setPadding(dp(20), dp(6), dp(20), dp(10))
-        })
-        root.addView(ScrollView(this).apply { addView(box) })
-        showCustomSheet(root, (resources.displayMetrics.heightPixels * 0.85).toInt())
+            },
+            onBookmarks = { dismissSheet(); showBookmarksDialog() },
+            onAutofill = { dismissSheet(); openAutofillSettings() },
+            onUpdate = { dismissSheet(); UpdateKit.check(this, manual = true) },
+            onSecurity = { dismissSheet(); sec?.settings { applyDark(); refreshToolbar() } },
+            onPanicButton = { on ->
+                store.panicButton = on
+                updatePanicButton()
+                toast("Tombol panik: ${if (on) "Aktif" else "Nonaktif"}")
+            },
+            onDecoy = { on ->
+                store.decoy = on
+                toast("Layar samar: ${if (on) "Aktif" else "Nonaktif"}")
+            },
+            onPanicPin = { dismissSheet(); setPanicPinDialog() },
+            onClearPanicPin = {
+                sec?.clearPanicPin()
+                toast("PIN panik dihapus")
+                showSettings()
+            },
+            onTestPanic = { dismissSheet(); panic() },
+            onClearData = { dismissSheet(); confirmClearData() },
+            onAbout = { dismissSheet(); showAbout() },
+            onOpenWebViewStore = { dismissSheet(); openWebViewStore() }
+        ))
     }
 
     private fun pickEngine() {
@@ -2087,7 +2218,7 @@ open class MainActivity : Activity() {
         showSheet(
             "Mesin pencari",
             Store.engineNames.mapIndexed { idx, name ->
-                SheetRow(if (idx == current) "● $name" else name) {
+                SheetRow(name, selected = idx == current) {
                     store.engine = idx
                     toast("Mesin pencari: $name")
                 }
@@ -2102,7 +2233,7 @@ open class MainActivity : Activity() {
         showSheet(
             "Ukuran teks",
             options.mapIndexed { idx, opt ->
-                SheetRow(if (idx == current) "● $opt" else opt) {
+                SheetRow(opt, selected = idx == current) {
                     store.textZoom = values[idx]
                     applyWebPrefsAll()
                     toast("Ukuran teks: ${values[idx]}%")
@@ -2172,36 +2303,6 @@ open class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ panik
 
-    private fun showPanicSettings() {
-        val security = sec
-        val items = mutableListOf<String>()
-        val actions = mutableListOf<() -> Unit>()
-        fun add(label: String, a: () -> Unit) { items.add(label); actions.add(a) }
-        add("Tombol panik: ${if (store.panicButton) "Aktif" else "Nonaktif"}") {
-            store.panicButton = !store.panicButton
-            updatePanicButton()
-            toast("Tombol panik: ${if (store.panicButton) "Aktif" else "Nonaktif"}")
-        }
-        add("Layar samar: ${if (store.decoy) "Aktif" else "Nonaktif"}") {
-            store.decoy = !store.decoy
-            toast("Layar samar: ${if (store.decoy) "Aktif" else "Nonaktif"}")
-        }
-        if (security != null && security.hasPanicPin()) {
-            add("Ubah PIN panik") { setPanicPinDialog() }
-            add("Hapus PIN panik") {
-                security.clearPanicPin()
-                toast("PIN panik dihapus")
-            }
-        } else {
-            add("Atur PIN panik") { setPanicPinDialog() }
-        }
-        add("Uji layar panik") { panic() }
-        showSheet(
-            "Tombol panik dan layar samar",
-            items.mapIndexed { i, label -> SheetRow(label) { actions[i]() } }
-        )
-    }
-
     private fun setPanicPinDialog() {
         val security = sec ?: return
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -2243,6 +2344,16 @@ open class MainActivity : Activity() {
 
     private fun panic() {
         if (panicOverlay != null) return
+        exitFullscreen()
+        closeFind()
+        hideKeyboard()
+        hideSuggest()
+        currentTab()?.webView?.let {
+            it.evaluateJavascript(
+                "document.querySelectorAll('video,audio').forEach(function(m){m.pause()})", null
+            )
+            it.onPause()
+        }
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             isClickable = true
@@ -2285,6 +2396,7 @@ open class MainActivity : Activity() {
         val ov = panicOverlay ?: return
         (window.decorView as ViewGroup).removeView(ov)
         panicOverlay = null
+        currentTab()?.webView?.onResume()
     }
 
     // ------------------------------------------------------------------ tentang & WebView

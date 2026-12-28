@@ -9,6 +9,9 @@ import java.util.Locale
 /** Halaman beranda lokal (dashboard.local): gaya New Tab dengan foto online berganti otomatis. */
 object Greeting {
 
+    /** Token acak per proses untuk tautan hapus riwayat. */
+    val actionToken: String = java.util.UUID.randomUUID().toString()
+
     private val COLORS = intArrayOf(
         0xFF1A73E8.toInt(), 0xFFEA4335.toInt(), 0xFF34A853.toInt(), 0xFFFBBC04.toInt(),
         0xFF9334E6.toInt(), 0xFF00897B.toInt(), 0xFFE8710A.toInt(), 0xFFD93025.toInt()
@@ -111,7 +114,7 @@ object Greeting {
     }
 
     private fun backgroundHtml(wallpapers: List<Wallpaper>): String {
-        val count = wallpapers.size.coerceIn(4, 8)
+        val count = wallpapers.size.coerceAtMost(8)
         val slides = StringBuilder()
         for (i in 0 until count) {
             slides.append("<div class='slide' style=\"background-image:url('/wallpaper/$i')\"></div>")
@@ -125,7 +128,7 @@ object Greeting {
     }
 
     private fun scriptHtml(wallpapers: List<Wallpaper>): String {
-        val count = wallpapers.size.coerceIn(4, 8)
+        val count = wallpapers.size.coerceAtMost(8)
         val meta = JSONArray()
         for (i in 0 until count) {
             val w = wallpapers[i]
@@ -167,7 +170,7 @@ object Greeting {
 
     private fun dockHtml(wallpapers: List<Wallpaper>): String {
         val dots = StringBuilder()
-        for (i in 0 until wallpapers.size.coerceIn(4, 8)) {
+        for (i in 0 until wallpapers.size.coerceAtMost(8)) {
             dots.append("<i class='dot" + (if (i == 0) " on" else "") + "' data-i='$i'></i>")
         }
         return "<div class='dock'><div class='cap' id='cap'>Foto online · berganti otomatis</div>" +
@@ -268,11 +271,11 @@ object Greeting {
                 sb.append("<span class='t1'>").append(esc(label)).append("</span>")
                 sb.append("<span class='t2'>").append(esc(hostOf(it.url)))
                     .append(" &middot; ").append(fmt.format(it.time)).append("</span></a>")
-                sb.append("<a class='del' href='https://dashboard.local/history?a=del&amp;url=")
+                sb.append("<a class='del' href='https://dashboard.local/history?a=del&amp;t=$actionToken&amp;url=")
                     .append(java.net.URLEncoder.encode(it.url, "UTF-8").replace("+", "%20"))
                     .append("'>Hapus</a></div>")
             }
-            sb.append("</div><a class='clr' href='https://dashboard.local/history?a=clear'>Hapus semua riwayat</a>")
+            sb.append("</div><a class='clr' href='https://dashboard.local/history?a=clear&amp;t=$actionToken'>Hapus semua riwayat</a>")
         }
         if (items.isEmpty()) sb.append("</div>")
         sb.append("<script>var qi=document.getElementById('q');if(qi){qi.addEventListener('input',function(){var v=qi.value.toLowerCase();document.querySelectorAll('.row').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(v)>-1?'':'none';});});}</script>")

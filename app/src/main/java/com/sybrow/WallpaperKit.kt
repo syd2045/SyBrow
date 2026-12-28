@@ -108,7 +108,7 @@ object WallpaperKit {
         items.forEachIndexed { i, w ->
             arr.put(
                 JSONObject()
-                    .put("src", "/wallpaper/$i")
+                    .put("src", "/wallpaper/$i?v=${keyOf(w.url)}")
                     .put("author", w.author.ifBlank { "Picsum" })
                     .put("page", w.page)
             )

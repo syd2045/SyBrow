@@ -44,14 +44,18 @@ class PrivateActivity : MainActivity() {
     }
 
     private fun wipe() {
-        try {
-            CookieManager.getInstance().removeAllCookies(null)
-            CookieManager.getInstance().flush()
-        } catch (_: Exception) {
-        }
-        try {
-            WebStorage.getInstance().deleteAllData()
-        } catch (_: Exception) {
+        // Di bawah Android 9 penyimpanan WebView dipakai bersama proses utama,
+        // jadi menghapusnya akan ikut menghapus login di tab biasa.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+            } catch (_: Exception) {
+            }
+            try {
+                WebStorage.getInstance().deleteAllData()
+            } catch (_: Exception) {
+            }
         }
         try {
             val dir = File(super.getCacheDir(), "priv-cache")

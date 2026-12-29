@@ -100,13 +100,6 @@ private data class PendingDownload(
     val cookie: String?
 )
 
-private data class SuggestItem(
-    val text: String,
-    val icon: Int,
-    val url: String = text,
-    val removable: Boolean = false
-)
-
 const val HOME_URL = "https://dashboard.local/"
 private const val DESKTOP_UA =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -148,13 +141,6 @@ open class MainActivity : Activity() {
     private val suggestHandler = Handler(Looper.getMainLooper())
     private var suggestToken = 0
     private var suggestRunnable: Runnable? = null
-    private val ghostSpan = Object()
-    private var inlineCompletion = ""
-    private var inlineStart = 0
-    private var suggestItems: List<SuggestItem> = emptyList()
-    private var suggestSelected = -1
-    private var suggestRows: List<View> = emptyList()
-    private var suggestTyped = ""
 
     // Bottom sheet
     private var sheetPopup: PopupWindow? = null
@@ -773,87 +759,27 @@ open class MainActivity : Activity() {
             val enterKey = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER &&
                 event.action == KeyEvent.ACTION_DOWN
             if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE || enterKey) {
-                val chosen = suggestItems.getOrNull(suggestSelected)
-                val target = chosen?.url ?: (v as EditText).text.toString()
+                loadInput((v as EditText).text.toString())
                 hideKeyboard()
                 hideSuggest()
-                loadInput(target)
                 true
             } else false
-        }
-        binding.etUrl.setOnKeyListener { _, keyCode, event ->
-            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
-            when (keyCode) {
-                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP -> {
-                    if (suggestItems.isEmpty() || binding.suggestBox.visibility != View.VISIBLE) {
-                        return@setOnKeyListener false
-                    }
-                    val step = if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1
-                    suggestSelected = when {
-                        suggestSelected < 0 -> if (step > 0) 0 else suggestItems.lastIndex
-                        step < 0 && suggestSelected == 0 -> -1
-                        else -> (suggestSelected + step).coerceIn(0, suggestItems.lastIndex)
-                    }
-                    highlightSuggest()
-                    true
-                }
-                KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (inlineCompletion.isNotEmpty() && binding.etUrl.selectionStart == inlineStart) {
-                        settingText = true
-                        binding.etUrl.setText(binding.etUrl.text.toString())
-                        binding.etUrl.setSelection(binding.etUrl.text!!.length)
-                        settingText = false
-                        inlineCompletion = ""
-                        true
-                    } else false
-                }
-                else -> false
-            }
         }
         binding.etUrl.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 updateOmniboxButtons()
-                if (settingText) return
-                if (privMode()) {
-                    hideSuggest()
-                    return
-                }
-                val ghostStart = s?.getSpanStart(ghostSpan) ?: -1
-                val ghostEnd = s?.getSpanEnd(ghostSpan) ?: -1
-                val typed = if (s != null && ghostStart >= 0 && ghostEnd > ghostStart) {
-                    s.substring(0, ghostStart)
-                } else s?.toString().orEmpty()
-                val q = typed.trim()
+                if (settingText || privMode()) return
+                val q = s?.toString()?.trim() ?: ""
                 suggestRunnable?.let { suggestHandler.removeCallbacks(it) }
                 if (q.isEmpty()) {
                     hideSuggest()
                     return
                 }
-                suggestSelected = -1
-                inlineStart = typed.length
-                inlineCompletion = ""
-                val candidate = bestInlineCompletion(q)
-                if (candidate.isNotEmpty() && binding.etUrl.selectionStart >= typed.length) {
-                    inlineCompletion = candidate
-                    val sp = SpannableString(typed + candidate).apply {
-                        setSpan(ghostSpan, typed.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        setSpan(
-                            ForegroundColorSpan(c().hint),
-                            typed.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                        )
-                    }
-                    settingText = true
-                    binding.etUrl.setText(sp)
-                    binding.etUrl.setSelection(typed.length)
-                    settingText = false
-                }
-                showSuggest(buildLocalSuggestions(q))
-                val token = ++suggestToken
-                val r = Runnable { fetchSuggestions(q, token) }
+                val r = Runnable { fetchSuggestions(q, ++suggestToken) }
                 suggestRunnable = r
-                suggestHandler.postDelayed(r, 250)
+                suggestHandler.postDelayed(r, 300)
             }
         })
         binding.etUrl.setOnFocusChangeListener { _, hasFocus ->
@@ -864,9 +790,7 @@ open class MainActivity : Activity() {
                 binding.etUrl.setText(if (url.contains(DASHBOARD_HOST)) "" else url)
                 binding.etUrl.selectAll()
                 settingText = false
-                inlineCompletion = ""
-                suggestSelected = -1
-                showSuggest(buildLocalSuggestions(binding.etUrl.text.toString().trim()))
+                showLocalSuggest(binding.etUrl.text.toString().trim())
             } else {
                 hideSuggest()
             }
@@ -2223,61 +2147,27 @@ open class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ saran omnibox
 
-    private val popularDomains = arrayOf(
-        "google.com", "youtube.com", "instagram.com", "facebook.com",
-        "wikipedia.org", "github.com", "reddit.com", "tiktok.com",
-        "x.com", "whatsapp.com", "duckduckgo.com", "bing.com",
-        "gmail.com", "maps.google.com", "translate.google.com", "drive.google.com"
-    )
-
-    private fun stripScheme(url: String): String = url
-        .removePrefix("https://").removePrefix("http://")
-        .removePrefix("www.")
-
-    private fun buildLocalSuggestions(q: String): List<SuggestItem> {
+    private fun localSuggestions(q: String): List<String> {
         if (q.isBlank() || privMode()) return emptyList()
         val needle = q.lowercase()
-        val found = LinkedHashMap<String, SuggestItem>()
-        fun put(text: String, url: String, icon: Int, removable: Boolean = false) {
-            found.putIfAbsent(url.lowercase(), SuggestItem(text, icon, url, removable))
-        }
+        val found = LinkedHashSet<String>()
         store.history.forEach {
-            when {
-                it.url.contains(needle, true) ->
-                    put(stripScheme(it.url), it.url, R.drawable.ic_history, true)
-                it.title.contains(needle, true) ->
-                    put(it.title, it.url, R.drawable.ic_history, true)
+            if (it.title.contains(needle, true) || it.url.contains(needle, true)) {
+                found.add(if (it.url.contains(needle, true)) it.url else it.title)
             }
         }
         store.bookmarks.forEach {
-            when {
-                it.url.contains(needle, true) ->
-                    put(stripScheme(it.url), it.url, R.drawable.ic_star_filled, true)
-                it.title.contains(needle, true) ->
-                    put(it.title, it.url, R.drawable.ic_star_filled, true)
+            if (it.title.contains(needle, true) || it.url.contains(needle, true)) {
+                found.add(if (it.url.contains(needle, true)) it.url else it.title)
             }
         }
-        if (!needle.contains(" ")) {
-            popularDomains.filter { it.startsWith(needle) || it.contains(".$needle") }
-                .forEach { put(it, "https://$it", R.drawable.ic_globe) }
-        }
-        return found.values.take(6).toList()
+        return found.take(6).toList()
     }
 
-    /** Suffix abu-abu yang melengkapi ketikan secara inline (ala Chrome). */
-    private fun bestInlineCompletion(q: String): String {
-        if (q.isBlank() || privMode() || q.length < 2 || q.contains(" ")) return ""
-        val needle = q.lowercase()
-        val candidates = buildLocalSuggestions(q).map { stripScheme(it.url) } +
-            popularDomains.filter { it.startsWith(needle) }
-        val best = candidates.firstOrNull {
-            it.length > q.length && it.startsWith(q, true) && !it.contains(" ")
-        } ?: return ""
-        return best.substring(q.length)
-    }
+    private fun showLocalSuggest(q: String) = showSuggest(localSuggestions(q))
 
     private fun fetchSuggestions(q: String, token: Int) {
-        if (q.isBlank() || privMode()) return
+        if (q.isBlank()) return
         thread {
             var list: List<String> = emptyList()
             try {
@@ -2299,40 +2189,31 @@ open class MainActivity : Activity() {
                 list = emptyList()
             }
             runOnUiThread {
-                val local = buildLocalSuggestions(q)
-                val web = list.map { SuggestItem(it, R.drawable.ic_search) }
-                val merged = (local + web).distinctBy { stripScheme(it.url).lowercase() }
-                if (token == suggestToken && !isFinishing && !isDestroyed && binding.etUrl.hasFocus()) {
+                val merged = (localSuggestions(q) + list).distinctBy { it.lowercase() }
+                if (token == suggestToken && !isFinishing && binding.etUrl.hasFocus()) {
                     showSuggest(merged.take(6))
                 }
             }
         }
     }
 
-    private fun showSuggest(list: List<SuggestItem>) {
+    private fun showSuggest(list: List<String>) {
         val box = binding.suggestBox
         box.removeAllViews()
-        suggestItems = list.take(6)
-        suggestRows = emptyList()
-        suggestSelected = -1
-        if (suggestItems.isEmpty()) {
+        if (list.isEmpty()) {
             box.visibility = View.GONE
             return
         }
-        val fieldText = binding.etUrl.text
-        val gs = fieldText?.getSpanStart(ghostSpan) ?: -1
-        suggestTyped = if (fieldText != null && gs >= 0) fieldText.substring(0, gs).trim()
-        else fieldText.toString().trim()
         val c = c()
-        val rows = mutableListOf<View>()
-        suggestItems.forEach { item ->
+        list.take(6).forEach { phrase ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), dp(8), dp(12), dp(8))
+                setPadding(dp(16), dp(6), dp(16), dp(6))
             }
             val icon = ImageView(this).apply {
-                setImageResource(item.icon)
+                setImageResource(if (phrase.contains(".") && !phrase.contains(" "))
+                    R.drawable.ic_globe else R.drawable.ic_search)
                 layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
                     rightMargin = dp(14)
                 }
@@ -2340,81 +2221,32 @@ open class MainActivity : Activity() {
             tintIcon(icon, c.icon)
             row.addView(icon)
             row.addView(TextView(this).apply {
-                text = item.text
+                text = phrase
                 textSize = 15f
                 setTextColor(c.fg)
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            if (item.removable) {
-                row.addView(TextView(this).apply {
-                    text = "×"
-                    textSize = 20f
-                    setTextColor(c.muted)
-                    setPadding(dp(10), dp(2), dp(4), dp(2))
-                    background = rippleRow(c.line)
-                    setOnClickListener {
-                        val typed = suggestTyped
-                        hideSuggest()
-                        if (item.icon == R.drawable.ic_star_filled) store.removeBookmark(item.url)
-                        else store.removeHistory(item.url)
-                        showSuggest(buildLocalSuggestions(typed))
-                    }
-                })
-            }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.setOnClickListener {
                 hideSuggest()
                 settingText = true
-                binding.etUrl.setText(item.url)
-                binding.etUrl.setSelection(item.url.length)
+                binding.etUrl.setText(phrase)
                 settingText = false
+                loadInput(phrase)
                 hideKeyboard()
-                loadInput(item.url)
             }
             box.addView(row)
-            rows.add(row)
             val div = View(this).apply { setBackgroundColor(c.line) }
-            box.addView(div, LinearLayout.LayoutParams(MATCH_PARENT, dp(1)))
+            box.addView(div, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
         }
-        suggestRows = rows
         box.visibility = View.VISIBLE
-    }
-
-    private fun highlightSuggest() {
-        val c = c()
-        suggestRows.forEachIndexed { i, row ->
-            row.setBackgroundColor(
-                if (i == suggestSelected) SheetUi.blend(c.sheet, c.accent, 0.22f) else Color.TRANSPARENT
-            )
-        }
-        settingText = true
-        val text = if (suggestSelected >= 0) {
-            suggestItems[suggestSelected].text
-        } else suggestTyped
-        binding.etUrl.setText(text)
-        binding.etUrl.setSelection(text.length)
-        settingText = false
-        inlineCompletion = ""
     }
 
     private fun hideSuggest() {
         suggestRunnable?.let { suggestHandler.removeCallbacks(it) }
-        suggestRunnable = null
-        suggestToken++
-        suggestItems = emptyList()
-        suggestRows = emptyList()
-        suggestSelected = -1
         binding.suggestBox.removeAllViews()
         binding.suggestBox.visibility = View.GONE
-        val fieldText = binding.etUrl.text
-        val gs = fieldText?.getSpanStart(ghostSpan) ?: -1
-        if (gs >= 0 && fieldText != null) {
-            settingText = true
-            binding.etUrl.setText(fieldText.substring(0, gs))
-            binding.etUrl.setSelection(gs)
-            settingText = false
-        }
-        inlineCompletion = ""
+        suggestToken++
     }
 
     // ------------------------------------------------------------------ pengaturan

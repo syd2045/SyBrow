@@ -18,7 +18,7 @@ berganti otomatis, situs sering dikunjungi, bookmark, dan riwayat.
 ## Fitur
 
 - Multi-tab dalam tampilan kartu; jendela privat berjalan di proses terpisah
-- Omnibox dengan pelengkapan otomatis saat mengetik dan saran dari riwayat, bookmark, domain populer, serta DuckDuckGo
+- Omnibox dengan saran dari riwayat, bookmark, dan DuckDuckGo, dilengkapi tombol salin tautan
 - Pull-to-refresh, cari di halaman, mode desktop, unggah dan unduh file, serta Picture-in-Picture otomatis
 - Blokir iklan berbasis daftar host yang tertanam di kode, dengan pengecualian otomatis untuk halaman login/captcha dan opsi aktif/nonaktif per situs melalui Info situs
 - Menu cepat bergrid dan pengaturan bertab dengan sakelar langsung (mesin pencari, ukuran teks, blokir iklan, dan privasi)

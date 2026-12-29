@@ -18,14 +18,13 @@ berganti otomatis, situs sering dikunjungi, bookmark, dan riwayat.
 ## Fitur
 
 - Multi-tab dalam tampilan kartu; jendela privat berjalan di proses terpisah
-- Omnibox dengan saran dari riwayat, bookmark, dan DuckDuckGo, dilengkapi tombol salin tautan
+- Omnibox dengan pelengkapan otomatis saat mengetik dan saran dari riwayat, bookmark, domain populer, serta DuckDuckGo
 - Pull-to-refresh, cari di halaman, mode desktop, unggah dan unduh file, serta Picture-in-Picture otomatis
-- Blokir iklan berbasis daftar host yang tertanam di kode
+- Blokir iklan berbasis daftar host yang tertanam di kode, dengan pengecualian otomatis untuk halaman login/captcha dan opsi aktif/nonaktif per situs melalui Info situs
 - Menu cepat bergrid dan pengaturan bertab dengan sakelar langsung (mesin pencari, ukuran teks, blokir iklan, dan privasi)
 - Tema aplikasi dan tema situs diatur terpisah: Sesuai sistem, Terang, atau Gelap; mengikuti perubahan tema sistem secara langsung
 - Kunci aplikasi opsional (PIN / biometrik), tombol panik, dan layar samar
-- Cadangan dan pemulihan data ke berkas JSON, termasuk bookmark, riwayat, tab, pengaturan, PIN, dan cookie login (storage WebView selain cookie tidak ikut tercadangkan)
-- Pembaruan dalam aplikasi dari GitHub Releases
+- Pengecekan pembaruan otomatis saat aplikasi dibuka, ditampilkan lewat banner dengan catatan rilis lengkap dan pemasangan langsung dari GitHub Releases
 
 Fitur pemindaian QR dan beberapa utilitas yang jarang dipakai sengaja tidak
 disertakan agar aplikasi tetap ringan.

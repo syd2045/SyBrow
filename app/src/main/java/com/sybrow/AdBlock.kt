@@ -1,6 +1,7 @@
 package com.sybrow
 
 import android.net.Uri
+import android.os.Build
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
 
@@ -33,27 +34,53 @@ object AdBlock {
         "triplelift.com", "tsyndicate.com", "vungle.com", "zedo.com"
     )
 
+    /** Host login, captcha, pembayaran, dan aset inti yang tidak boleh diblokir. */
+    private val PROTECTED = setOf(
+        "github.com", "githubassets.com", "githubusercontent.com", "github.io",
+        "arkoselabs.com", "hcaptcha.com", "recaptcha.net", "recaptcha.com",
+        "www.google.com", "www.gstatic.com", "challenges.cloudflare.com",
+        "accounts.google.com", "apple.com", "paypal.com", "stripe.com",
+        "microsoftonline.com", "auth0.com", "okta.com", "clerk.com",
+        "firebaseapp.com", "sentry.io", "turnstile.com"
+    )
+
     fun isAd(url: String?): Boolean {
-        if (url.isNullOrBlank()) return false
-        val host = try {
-            Uri.parse(url).host?.lowercase()
-        } catch (_: Exception) {
-            null
-        } ?: return false
-        return inSet(host)
+        val host = hostOf(url) ?: return false
+        if (isProtectedHost(host)) return false
+        return inSet(host, HOSTS)
     }
 
-    private fun inSet(host: String): Boolean {
-        if (HOSTS.contains(host)) return true
+    /** Halaman dengan alur autentikasi/captcha tidak menerima sisipan atau pemblokiran. */
+    fun isProtected(url: String?): Boolean {
+        val host = hostOf(url) ?: return false
+        return isProtectedHost(host)
+    }
+
+    private fun hostOf(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        return try { Uri.parse(url).host?.lowercase() } catch (_: Exception) { null }
+    }
+
+    private fun isProtectedHost(host: String): Boolean = inSet(host, PROTECTED)
+
+    private fun inSet(host: String, set: Set<String>): Boolean {
+        if (set.contains(host)) return true
         val parts = host.split('.')
         for (i in 1 until parts.size) {
-            if (HOSTS.contains(parts.subList(i, parts.size).joinToString("."))) return true
+            if (set.contains(parts.subList(i, parts.size).joinToString("."))) return true
         }
         return false
     }
 
-    fun emptyResponse(): WebResourceResponse =
-        WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+    /** Beri 204 agar script yang diblokir tidak memicu error parse/anti-adblock. */
+    fun emptyResponse(isScript: Boolean = false): WebResourceResponse {
+        val mime = if (isScript) "application/javascript" else "text/plain"
+        val response = WebResourceResponse(mime, "utf-8", ByteArrayInputStream(ByteArray(0)))
+        if (Build.VERSION.SDK_INT >= 24) {
+            try { response.setStatusCodeAndReasonPhrase(204, "No Content") } catch (_: Exception) {}
+        }
+        return response
+    }
 
     /** Sembunyikan elemen iklan umum di halaman. */
     const val CSS_JS: String =

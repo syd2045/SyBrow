@@ -34,6 +34,13 @@ object UpdateKit {
     private const val PREFS = "sybrow_update"
     private const val KEY_SKIPPED = "skipped_version"
 
+    data class Info(
+        val version: String,
+        val body: String,
+        val apkUrl: String,
+        val releaseUrl: String
+    )
+
     fun curVersion(activity: Activity): String = try {
         val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
         info.versionName ?: ""
@@ -59,11 +66,14 @@ object UpdateKit {
             .split('.', '-', '_', '+')
             .map { s -> s.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
 
-    fun check(activity: Activity, manual: Boolean = false) {
+    /** Cek rilis terbaru di latar belakang saat aplikasi dibuka atau lewat pengaturan. */
+    fun check(
+        activity: Activity,
+        manual: Boolean = false,
+        onAvailable: ((Info) -> Unit)? = null
+    ) {
         Thread {
-            var tag = ""
-            var body = ""
-            var apkUrl = ""
+            var info: Info? = null
             var error = false
             try {
                 val conn = URL(API_URL).openConnection() as HttpURLConnection
@@ -73,8 +83,8 @@ object UpdateKit {
                 conn.readTimeout = 15000
                 val text = conn.inputStream.bufferedReader().use { it.readText() }
                 val root = JSONObject(text)
-                tag = root.optString("tag_name").removePrefix("v").removePrefix("V")
-                body = root.optString("body")
+                val tag = root.optString("tag_name").removePrefix("v").removePrefix("V")
+                var apkUrl = ""
                 val assets = root.optJSONArray("assets")
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
@@ -87,6 +97,15 @@ object UpdateKit {
                         }
                     }
                 }
+                if (tag.isNotBlank()) {
+                    info = Info(
+                        version = tag,
+                        body = root.optString("body"),
+                        apkUrl = apkUrl,
+                        releaseUrl = root.optString("html_url")
+                            .ifBlank { "$RELEASES_PAGE/tag/v$tag" }
+                    )
+                }
             } catch (_: Exception) {
                 error = true
             }
@@ -94,20 +113,20 @@ object UpdateKit {
             Handler(Looper.getMainLooper()).post {
                 if (activity.isFinishing || activity.isDestroyed) return@post
                 val cur = curVersion(activity)
+                val found = info
                 when {
-                    error -> if (manual) {
+                    error || found == null -> if (manual) {
                         Toast.makeText(activity, "Tidak bisa memeriksa pembaruan", Toast.LENGTH_SHORT).show()
                     }
-                    tag.isBlank() -> if (manual) {
-                        Toast.makeText(activity, "Tidak bisa memeriksa pembaruan", Toast.LENGTH_SHORT).show()
-                    }
-                    newer(tag, cur) -> {
+                    newer(found.version, cur) -> {
                         val skipped = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                             .getString(KEY_SKIPPED, "") ?: ""
-                        if (skipped == tag && !manual) {
+                        if (skipped == found.version && !manual) {
                             // Versi ini pernah dilewati: tidak diganggu lagi.
+                        } else if (onAvailable != null) {
+                            onAvailable(found)
                         } else {
-                            show(activity, cur, tag, body, apkUrl)
+                            showDialog(activity, cur, found)
                         }
                     }
                     else -> if (manual) {
@@ -122,31 +141,34 @@ object UpdateKit {
         }.start()
     }
 
-    private fun show(activity: Activity, cur: String, tag: String, body: String, apkUrl: String) {
+    fun skipVersion(activity: Activity, version: String) {
+        activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SKIPPED, version).apply()
+    }
+
+    /** Dialog cadangan bila pemanggil tidak menyediakan banner sendiri. */
+    private fun showDialog(activity: Activity, cur: String, info: Info) {
         val msg = StringBuilder()
-        msg.append("Pembaruan tersedia: $tag\n")
+        msg.append("Pembaruan tersedia: ${info.version}\n")
         msg.append("Versi terpasang: $cur\n")
-        val cleanBody = body.trim()
-        if (cleanBody.isNotBlank()) {
-            msg.append("\n")
-            msg.append(cleanBody.take(600))
+        if (info.body.isNotBlank()) {
+            msg.append("\n").append(info.body.trim())
         }
         AlertDialog.Builder(activity)
             .setTitle("Pembaruan tersedia")
             .setMessage(msg.toString())
-            .setPositiveButton("Perbarui") { _, _ ->
-                if (apkUrl.isNotBlank()) {
-                    startUpdate(activity, tag, apkUrl)
-                } else {
-                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_PAGE)))
-                }
-            }
-            .setNegativeButton("Lewati versi ini") { _, _ ->
-                activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit().putString(KEY_SKIPPED, tag).apply()
-            }
+            .setPositiveButton("Perbarui") { _, _ -> beginUpdate(activity, info) }
+            .setNegativeButton("Lewati versi ini") { _, _ -> skipVersion(activity, info.version) }
             .setNeutralButton("Nanti", null)
             .show()
+    }
+
+    fun beginUpdate(activity: Activity, info: Info) {
+        if (info.apkUrl.isNotBlank()) {
+            startUpdate(activity, info.version, info.apkUrl)
+        } else {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.releaseUrl)))
+        }
     }
 
     private fun canInstall(activity: Activity): Boolean =

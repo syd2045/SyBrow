@@ -67,9 +67,6 @@ import com.sybrow.databinding.ActivityMainBinding
 import org.json.JSONArray
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.net.URL
 import java.net.URLEncoder
 import kotlin.concurrent.thread
@@ -103,6 +100,13 @@ private data class PendingDownload(
     val cookie: String?
 )
 
+private data class SuggestItem(
+    val text: String,
+    val icon: Int,
+    val url: String = text,
+    val removable: Boolean = false
+)
+
 const val HOME_URL = "https://dashboard.local/"
 private const val DESKTOP_UA =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -110,8 +114,6 @@ private const val DESKTOP_UA =
 private const val RC_FILE = 41
 private const val RC_STORAGE = 42
 private const val RC_SITE_PERM = 45
-private const val RC_BACKUP = 51
-private const val RC_RESTORE = 52
 private const val RC_LOCATION = 46
 private const val ERROR_TITLE = "Halaman tidak dapat dijangkau"
 
@@ -129,7 +131,6 @@ open class MainActivity : Activity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
     private var fileCallback: ValueCallback<Array<Uri>>? = null
-    private var backupPickerOpen = false
     private var pendingDownload: PendingDownload? = null
     private var pendingSiteRequest: PermissionRequest? = null
     private var pendingGeo: Pair<String?, GeolocationPermissions.Callback>? = null
@@ -147,6 +148,13 @@ open class MainActivity : Activity() {
     private val suggestHandler = Handler(Looper.getMainLooper())
     private var suggestToken = 0
     private var suggestRunnable: Runnable? = null
+    private val ghostSpan = Object()
+    private var inlineCompletion = ""
+    private var inlineStart = 0
+    private var suggestItems: List<SuggestItem> = emptyList()
+    private var suggestSelected = -1
+    private var suggestRows: List<View> = emptyList()
+    private var suggestTyped = ""
 
     // Bottom sheet
     private var sheetPopup: PopupWindow? = null
@@ -224,7 +232,9 @@ open class MainActivity : Activity() {
         }
 
         maybeWarnWebView()
-        if (!privMode()) UpdateKit.check(this, manual = false)
+        if (!privMode()) {
+            UpdateKit.check(this, manual = false) { info -> UpdateBanner.show(this, info) }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -250,7 +260,7 @@ open class MainActivity : Activity() {
         syncSystemThemeIfChanged()
         currentTab()?.webView?.onResume()
         sec?.onResume()
-        sec?.externalOpen = fileCallback != null || backupPickerOpen
+        sec?.externalOpen = fileCallback != null
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -268,6 +278,7 @@ open class MainActivity : Activity() {
             applyDark()
             refreshToolbar()
             reloadDashboardIfVisible()
+            UpdateBanner.redraw(this)
             if (sheetPopup?.isShowing == true) dismissSheet()
         }
         if (store.webTheme == Store.THEME_AUTO) rebuildTabsForWebPrefs()
@@ -288,6 +299,7 @@ open class MainActivity : Activity() {
     override fun onDestroy() {
         sec?.onDestroy()
         dismissSheet()
+        UpdateBanner.dismiss(this)
         findDialog?.dismiss(); findDialog = null
         openDialog?.dismiss(); openDialog = null
         exitFullscreen()
@@ -303,6 +315,10 @@ open class MainActivity : Activity() {
         val security = sec
         if (security != null && security.isLocked) {
             moveTaskToBack(true)
+            return
+        }
+        if (UpdateBanner.isShowing()) {
+            UpdateBanner.dismiss(this)
             return
         }
         if (sheetPopup?.isShowing == true) {
@@ -371,114 +387,7 @@ open class MainActivity : Activity() {
             }
             fileCallback?.onReceiveValue(uris)
             fileCallback = null
-        } else if (requestCode == RC_BACKUP || requestCode == RC_RESTORE) {
-            backupPickerOpen = false
-            val uri = if (resultCode == RESULT_OK) data?.data else null
-            if (requestCode == RC_BACKUP) {
-                if (uri != null) runBackup(uri)
-            } else if (uri != null) {
-                confirmRestore(uri)
-            }
         }
-    }
-
-    private fun startBackup() {
-        dismissSheet()
-        val picker = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/json"
-            putExtra(Intent.EXTRA_TITLE, BackupKit.suggestedName())
-        }
-        try {
-            backupPickerOpen = true
-            startActivityForResult(picker, RC_BACKUP)
-        } catch (_: Exception) {
-            backupPickerOpen = false
-            toast("Tidak bisa membuka pemilih berkas")
-        }
-    }
-
-    private fun runBackup(uri: Uri) {
-        thread {
-            try {
-                BackupKit.write(this, uri)
-                runOnUiThread { toast("Cadangan tersimpan") }
-            } catch (e: Exception) {
-                runOnUiThread { toast("Gagal mencadangkan: ${e.message ?: "periksa penyimpanan"}") }
-            }
-        }
-    }
-
-    private fun startRestore() {
-        dismissSheet()
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle("Pulihkan dari cadangan")
-                .setMessage(
-                    "Bookmark, riwayat, tab, pengaturan, PIN, dan cookie login akan " +
-                        "ditimpa dari berkas cadangan. Lanjutkan?"
-                )
-                .setPositiveButton("Pilih berkas") { _, _ ->
-                    val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "application/json"
-                    }
-                    try {
-                        backupPickerOpen = true
-                        startActivityForResult(picker, RC_RESTORE)
-                    } catch (_: Exception) {
-                        backupPickerOpen = false
-                        toast("Tidak bisa membuka pemilih berkas")
-                    }
-                }
-                .setNegativeButton("Batal", null)
-        )
-    }
-
-    private fun confirmRestore(uri: Uri) {
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle("Timpa data saat ini?")
-                .setMessage("Data dan sesi login saat ini akan diganti isi berkas cadangan.")
-                .setPositiveButton("Pulihkan") { _, _ -> runRestore(uri) }
-                .setNegativeButton("Batal", null)
-        )
-    }
-
-    private fun runRestore(uri: Uri) {
-        thread {
-            try {
-                val data = BackupKit.read(this, uri)
-                BackupKit.restore(this, data)
-                runOnUiThread { applyRestoredState() }
-            } catch (e: Exception) {
-                runOnUiThread { toast("Gagal memulihkan: ${e.message ?: "berkas tidak valid"}") }
-            }
-        }
-    }
-
-    private fun applyRestoredState() {
-        store = Store(this)
-        sec?.reloadPrefs()
-        lastUiNight = Store.isSystemDark(this)
-        setTheme(themeFor(isDark()))
-        applyDark()
-
-        val (urls, active) = if (privMode()) emptyList<String>() to 0 else store.loadTabs()
-        binding.webContainer.removeAllViews()
-        tabs.forEach { try { it.webView.destroy() } catch (_: Exception) {} }
-        tabs.clear()
-        activeTabIndex = -1
-        if (urls.isEmpty()) {
-            newTab(HOME_URL, isPrivate = privMode(), select = true)
-        } else {
-            urls.forEach { newTab(it, isPrivate = privMode(), select = false) }
-            switchToTab(active.coerceIn(0, tabs.lastIndex))
-        }
-        refreshToolbar()
-        reloadDashboardIfVisible()
-        dismissSheet()
-        toast("Data berhasil dipulihkan")
     }
 
     override fun onRequestPermissionsResult(
@@ -624,6 +533,7 @@ open class MainActivity : Activity() {
     internal fun showSheetView(root: View, height: Int) = showCustomSheet(root, height)
     internal fun dismissSheetView() = dismissSheet()
     internal fun sheetPalette(): Palette = c()
+    internal fun updateBannerHost(): FrameLayout = binding.updateBannerHost
 
     private fun rippleRow(color: Int): RippleDrawable =
         RippleDrawable(ColorStateList.valueOf(color), null, null)
@@ -830,6 +740,14 @@ open class MainActivity : Activity() {
      */
     private fun webContext(): Context = ContextThemeWrapper(this, themeFor(isWebDark()))
 
+    /** UA Chrome Android tanpa penanda WebView agar situs modern tidak memblokir JS/login. */
+    private fun mobileUa(): String {
+        val raw = try { WebSettings.getDefaultUserAgent(this) } catch (_: Exception) { "" }
+        return raw.replace("; wv", "")
+            .replace("Version/4.0 ", "")
+            .ifBlank { DESKTOP_UA }
+    }
+
     private fun applyWebPrefsAll() = tabs.forEach { applyWebPrefs(it.webView) }
 
     /** WebView baru diperlukan agar perubahan algorithmic darkening langsung berlaku. */
@@ -855,27 +773,87 @@ open class MainActivity : Activity() {
             val enterKey = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER &&
                 event.action == KeyEvent.ACTION_DOWN
             if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE || enterKey) {
-                loadInput((v as EditText).text.toString())
+                val chosen = suggestItems.getOrNull(suggestSelected)
+                val target = chosen?.url ?: (v as EditText).text.toString()
                 hideKeyboard()
                 hideSuggest()
+                loadInput(target)
                 true
             } else false
+        }
+        binding.etUrl.setOnKeyListener { _, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (suggestItems.isEmpty() || binding.suggestBox.visibility != View.VISIBLE) {
+                        return@setOnKeyListener false
+                    }
+                    val step = if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1
+                    suggestSelected = when {
+                        suggestSelected < 0 -> if (step > 0) 0 else suggestItems.lastIndex
+                        step < 0 && suggestSelected == 0 -> -1
+                        else -> (suggestSelected + step).coerceIn(0, suggestItems.lastIndex)
+                    }
+                    highlightSuggest()
+                    true
+                }
+                KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (inlineCompletion.isNotEmpty() && binding.etUrl.selectionStart == inlineStart) {
+                        settingText = true
+                        binding.etUrl.setText(binding.etUrl.text.toString())
+                        binding.etUrl.setSelection(binding.etUrl.text!!.length)
+                        settingText = false
+                        inlineCompletion = ""
+                        true
+                    } else false
+                }
+                else -> false
+            }
         }
         binding.etUrl.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 updateOmniboxButtons()
-                if (settingText || privMode()) return
-                val q = s?.toString()?.trim() ?: ""
+                if (settingText) return
+                if (privMode()) {
+                    hideSuggest()
+                    return
+                }
+                val ghostStart = s?.getSpanStart(ghostSpan) ?: -1
+                val ghostEnd = s?.getSpanEnd(ghostSpan) ?: -1
+                val typed = if (s != null && ghostStart >= 0 && ghostEnd > ghostStart) {
+                    s.substring(0, ghostStart)
+                } else s?.toString().orEmpty()
+                val q = typed.trim()
                 suggestRunnable?.let { suggestHandler.removeCallbacks(it) }
                 if (q.isEmpty()) {
                     hideSuggest()
                     return
                 }
-                val r = Runnable { fetchSuggestions(q, ++suggestToken) }
+                suggestSelected = -1
+                inlineStart = typed.length
+                inlineCompletion = ""
+                val candidate = bestInlineCompletion(q)
+                if (candidate.isNotEmpty() && binding.etUrl.selectionStart >= typed.length) {
+                    inlineCompletion = candidate
+                    val sp = SpannableString(typed + candidate).apply {
+                        setSpan(ghostSpan, typed.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        setSpan(
+                            ForegroundColorSpan(c().hint),
+                            typed.length, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                    }
+                    settingText = true
+                    binding.etUrl.setText(sp)
+                    binding.etUrl.setSelection(typed.length)
+                    settingText = false
+                }
+                showSuggest(buildLocalSuggestions(q))
+                val token = ++suggestToken
+                val r = Runnable { fetchSuggestions(q, token) }
                 suggestRunnable = r
-                suggestHandler.postDelayed(r, 300)
+                suggestHandler.postDelayed(r, 250)
             }
         })
         binding.etUrl.setOnFocusChangeListener { _, hasFocus ->
@@ -886,7 +864,9 @@ open class MainActivity : Activity() {
                 binding.etUrl.setText(if (url.contains(DASHBOARD_HOST)) "" else url)
                 binding.etUrl.selectAll()
                 settingText = false
-                showLocalSuggest(binding.etUrl.text.toString().trim())
+                inlineCompletion = ""
+                suggestSelected = -1
+                showSuggest(buildLocalSuggestions(binding.etUrl.text.toString().trim()))
             } else {
                 hideSuggest()
             }
@@ -1033,13 +1013,33 @@ open class MainActivity : Activity() {
         val tab = currentTab() ?: return
         val url = tab.url
         val host = try { Uri.parse(url).host ?: url } catch (_: Exception) { url }
+        val cleanHost = host.lowercase().removePrefix("www.")
+        val canToggle = url.startsWith("http") && !url.contains(DASHBOARD_HOST) && cleanHost.isNotBlank()
+        val rows = mutableListOf(
+            SheetRow("Salin tautan") { copyText("Tautan", url) },
+            SheetRow("Bagikan") { shareText(tab.title, url) },
+            SheetRow("Muat ulang") { reloadOrStop() }
+        )
+        if (canToggle) {
+            val off = store.isAdBlockDisabled(cleanHost)
+            rows.add(SheetRow(
+                "Blokir iklan di situs ini",
+                sub = when {
+                    !store.adblock -> "Pemblokiran global nonaktif"
+                    off -> "Nonaktif untuk $cleanHost"
+                    else -> "Aktif"
+                },
+                selected = store.adblock && !off
+            ) {
+                store.setAdBlockDisabled(cleanHost, !off)
+                toast(if (off) "Blokir iklan aktif untuk $cleanHost"
+                else "Blokir iklan dinonaktifkan untuk $cleanHost")
+                currentTab()?.webView?.reload()
+            })
+        }
         showSheet(
             "Info situs",
-            listOf(
-                SheetRow("Salin tautan") { copyText("Tautan", url) },
-                SheetRow("Bagikan") { shareText(tab.title, url) },
-                SheetRow("Muat ulang") { reloadOrStop() }
-            ),
+            rows,
             bodyText = if (url.contains(DASHBOARD_HOST)) "Beranda SyBrow" else "$host\n\n$url"
         )
     }
@@ -1080,8 +1080,12 @@ open class MainActivity : Activity() {
         val tab = BrowserTab(webView = wv, isPrivate = private, url = url)
         wv.settings.apply {
             javaScriptEnabled = true
-            domStorageEnabled = !private
-            databaseEnabled = !private
+            domStorageEnabled = true
+            databaseEnabled = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(true)
+            setGeolocationEnabled(true)
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
@@ -1090,10 +1094,15 @@ open class MainActivity : Activity() {
             mediaPlaybackRequiresUserGesture = false
             cacheMode = if (private) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
             allowFileAccess = false
+            userAgentString = mobileUa()
         }
         applyWebPrefs(wv)
-        if (private) {
-            try { CookieManager.getInstance().setAcceptCookie(false) } catch (_: Exception) {}
+        // Login/captcha modern memakai cookie pihak ketiga di iframe; data privat
+        // tetap terisolasi di proses ":priv" dan dihapus saat jendela ditutup.
+        try {
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+        } catch (_: Exception) {
         }
         pull.attach(wv)
 
@@ -1104,10 +1113,14 @@ open class MainActivity : Activity() {
             ): WebResourceResponse? {
                 val uri = request?.url ?: return null
                 if (uri.host == DASHBOARD_HOST) return dashboardResponse(uri)
-                if (store.adblock && !request.isForMainFrame &&
-                    AdBlock.isAd(uri.toString())
+                val host = uri.host?.lowercase().orEmpty()
+                val siteOff = host.isNotBlank() && store.isAdBlockDisabled(host)
+                if (store.adblock && !request.isForMainFrame && !siteOff &&
+                    !AdBlock.isProtected(uri.toString()) && AdBlock.isAd(uri.toString())
                 ) {
-                    return AdBlock.emptyResponse()
+                    val isScript = uri.path?.endsWith(".js", true) == true ||
+                        request.requestHeaders?.get("Accept")?.contains("javascript", true) == true
+                    return AdBlock.emptyResponse(isScript)
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -1159,7 +1172,10 @@ open class MainActivity : Activity() {
                     store.addHistory(view?.title?.takeIf { it.isNotBlank() } ?: pageUrl, pageUrl)
                 }
                 if (!isDash && pageUrl?.startsWith("http") == true) {
-                    if (store.adblock) {
+                    val host = try { Uri.parse(pageUrl).host?.lowercase().orEmpty() } catch (_: Exception) { "" }
+                    val allowScripts = store.adblock && !AdBlock.isProtected(pageUrl) &&
+                        (host.isEmpty() || !store.isAdBlockDisabled(host))
+                    if (allowScripts) {
                         view?.evaluateJavascript(AdBlock.CSS_JS, null)
                         if (pageUrl.contains("youtube.com")) {
                             view?.evaluateJavascript(AdBlock.YT_JS, null)
@@ -1269,29 +1285,46 @@ open class MainActivity : Activity() {
                     return false
                 }
                 val popupWv = WebView(webContext())
-                popupWv.settings.javaScriptEnabled = true
-                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
-                transport.webView = popupWv
-                resultMsg.sendToTarget()
+                popupWv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    javaScriptCanOpenWindowsAutomatically = true
+                    userAgentString = mobileUa()
+                }
+                try { CookieManager.getInstance().setAcceptThirdPartyCookies(popupWv, true) } catch (_: Exception) {}
+                var routed = false
+                fun route(u: String, v: WebView?) {
+                    if (routed) return
+                    routed = true
+                    try { v?.destroy() } catch (_: Exception) {}
+                    if (!privMode()) {
+                        Guard.askPopup(
+                            this@MainActivity, u,
+                            onAllow = { newTab(u, isPrivate = tab.isPrivate, select = true) },
+                            onBlock = { toast("Popup diblokir: ${Guard.site(u)}") }
+                        )
+                    } else {
+                        newTab(u, isPrivate = true, select = true)
+                    }
+                }
                 popupWv.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         v: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
                         val u = request?.url?.toString() ?: return true
-                        try { v?.destroy() } catch (_: Exception) {}
-                        if (!privMode()) {
-                            Guard.askPopup(
-                                this@MainActivity, u,
-                                onAllow = { newTab(u, isPrivate = tab.isPrivate, select = true) },
-                                onBlock = { toast("Popup diblokir: ${Guard.site(u)}") }
-                            )
-                        } else {
-                            newTab(u, isPrivate = true, select = true)
-                        }
+                        route(u, v)
                         return true
                     }
+
+                    override fun onPageStarted(v: WebView?, url: String?, favicon: Bitmap?) {
+                        super.onPageStarted(v, url, favicon)
+                        if (!url.isNullOrBlank()) route(url, v)
+                    }
                 }
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                transport.webView = popupWv
+                resultMsg.sendToTarget()
                 return true
             }
 
@@ -2123,7 +2156,7 @@ open class MainActivity : Activity() {
         val tab = currentTab() ?: return
         tab.desktop = !tab.desktop
         tab.webView.settings.userAgentString =
-            if (tab.desktop) DESKTOP_UA else WebSettings.getDefaultUserAgent(this)
+            if (tab.desktop) DESKTOP_UA else mobileUa()
         tab.webView.reload()
         toast(if (tab.desktop) "Mode desktop aktif" else "Mode desktop mati")
     }
@@ -2190,27 +2223,61 @@ open class MainActivity : Activity() {
 
     // ------------------------------------------------------------------ saran omnibox
 
-    private fun localSuggestions(q: String): List<String> {
+    private val popularDomains = arrayOf(
+        "google.com", "youtube.com", "instagram.com", "facebook.com",
+        "wikipedia.org", "github.com", "reddit.com", "tiktok.com",
+        "x.com", "whatsapp.com", "duckduckgo.com", "bing.com",
+        "gmail.com", "maps.google.com", "translate.google.com", "drive.google.com"
+    )
+
+    private fun stripScheme(url: String): String = url
+        .removePrefix("https://").removePrefix("http://")
+        .removePrefix("www.")
+
+    private fun buildLocalSuggestions(q: String): List<SuggestItem> {
         if (q.isBlank() || privMode()) return emptyList()
         val needle = q.lowercase()
-        val found = LinkedHashSet<String>()
+        val found = LinkedHashMap<String, SuggestItem>()
+        fun put(text: String, url: String, icon: Int, removable: Boolean = false) {
+            found.putIfAbsent(url.lowercase(), SuggestItem(text, icon, url, removable))
+        }
         store.history.forEach {
-            if (it.title.contains(needle, true) || it.url.contains(needle, true)) {
-                found.add(if (it.url.contains(needle, true)) it.url else it.title)
+            when {
+                it.url.contains(needle, true) ->
+                    put(stripScheme(it.url), it.url, R.drawable.ic_history, true)
+                it.title.contains(needle, true) ->
+                    put(it.title, it.url, R.drawable.ic_history, true)
             }
         }
         store.bookmarks.forEach {
-            if (it.title.contains(needle, true) || it.url.contains(needle, true)) {
-                found.add(if (it.url.contains(needle, true)) it.url else it.title)
+            when {
+                it.url.contains(needle, true) ->
+                    put(stripScheme(it.url), it.url, R.drawable.ic_star_filled, true)
+                it.title.contains(needle, true) ->
+                    put(it.title, it.url, R.drawable.ic_star_filled, true)
             }
         }
-        return found.take(6).toList()
+        if (!needle.contains(" ")) {
+            popularDomains.filter { it.startsWith(needle) || it.contains(".$needle") }
+                .forEach { put(it, "https://$it", R.drawable.ic_globe) }
+        }
+        return found.values.take(6).toList()
     }
 
-    private fun showLocalSuggest(q: String) = showSuggest(localSuggestions(q))
+    /** Suffix abu-abu yang melengkapi ketikan secara inline (ala Chrome). */
+    private fun bestInlineCompletion(q: String): String {
+        if (q.isBlank() || privMode() || q.length < 2 || q.contains(" ")) return ""
+        val needle = q.lowercase()
+        val candidates = buildLocalSuggestions(q).map { stripScheme(it.url) } +
+            popularDomains.filter { it.startsWith(needle) }
+        val best = candidates.firstOrNull {
+            it.length > q.length && it.startsWith(q, true) && !it.contains(" ")
+        } ?: return ""
+        return best.substring(q.length)
+    }
 
     private fun fetchSuggestions(q: String, token: Int) {
-        if (q.isBlank()) return
+        if (q.isBlank() || privMode()) return
         thread {
             var list: List<String> = emptyList()
             try {
@@ -2232,31 +2299,40 @@ open class MainActivity : Activity() {
                 list = emptyList()
             }
             runOnUiThread {
-                val merged = (localSuggestions(q) + list).distinctBy { it.lowercase() }
-                if (token == suggestToken && !isFinishing && binding.etUrl.hasFocus()) {
+                val local = buildLocalSuggestions(q)
+                val web = list.map { SuggestItem(it, R.drawable.ic_search) }
+                val merged = (local + web).distinctBy { stripScheme(it.url).lowercase() }
+                if (token == suggestToken && !isFinishing && !isDestroyed && binding.etUrl.hasFocus()) {
                     showSuggest(merged.take(6))
                 }
             }
         }
     }
 
-    private fun showSuggest(list: List<String>) {
+    private fun showSuggest(list: List<SuggestItem>) {
         val box = binding.suggestBox
         box.removeAllViews()
-        if (list.isEmpty()) {
+        suggestItems = list.take(6)
+        suggestRows = emptyList()
+        suggestSelected = -1
+        if (suggestItems.isEmpty()) {
             box.visibility = View.GONE
             return
         }
+        val fieldText = binding.etUrl.text
+        val gs = fieldText?.getSpanStart(ghostSpan) ?: -1
+        suggestTyped = if (fieldText != null && gs >= 0) fieldText.substring(0, gs).trim()
+        else fieldText.toString().trim()
         val c = c()
-        list.take(6).forEach { phrase ->
+        val rows = mutableListOf<View>()
+        suggestItems.forEach { item ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), dp(6), dp(16), dp(6))
+                setPadding(dp(16), dp(8), dp(12), dp(8))
             }
             val icon = ImageView(this).apply {
-                setImageResource(if (phrase.contains(".") && !phrase.contains(" "))
-                    R.drawable.ic_globe else R.drawable.ic_search)
+                setImageResource(item.icon)
                 layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
                     rightMargin = dp(14)
                 }
@@ -2264,32 +2340,81 @@ open class MainActivity : Activity() {
             tintIcon(icon, c.icon)
             row.addView(icon)
             row.addView(TextView(this).apply {
-                text = phrase
+                text = item.text
                 textSize = 15f
                 setTextColor(c.fg)
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            if (item.removable) {
+                row.addView(TextView(this).apply {
+                    text = "×"
+                    textSize = 20f
+                    setTextColor(c.muted)
+                    setPadding(dp(10), dp(2), dp(4), dp(2))
+                    background = rippleRow(c.line)
+                    setOnClickListener {
+                        val typed = suggestTyped
+                        hideSuggest()
+                        if (item.icon == R.drawable.ic_star_filled) store.removeBookmark(item.url)
+                        else store.removeHistory(item.url)
+                        showSuggest(buildLocalSuggestions(typed))
+                    }
+                })
+            }
             row.setOnClickListener {
                 hideSuggest()
                 settingText = true
-                binding.etUrl.setText(phrase)
+                binding.etUrl.setText(item.url)
+                binding.etUrl.setSelection(item.url.length)
                 settingText = false
-                loadInput(phrase)
                 hideKeyboard()
+                loadInput(item.url)
             }
             box.addView(row)
+            rows.add(row)
             val div = View(this).apply { setBackgroundColor(c.line) }
-            box.addView(div, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
+            box.addView(div, LinearLayout.LayoutParams(MATCH_PARENT, dp(1)))
         }
+        suggestRows = rows
         box.visibility = View.VISIBLE
+    }
+
+    private fun highlightSuggest() {
+        val c = c()
+        suggestRows.forEachIndexed { i, row ->
+            row.setBackgroundColor(
+                if (i == suggestSelected) SheetUi.blend(c.sheet, c.accent, 0.22f) else Color.TRANSPARENT
+            )
+        }
+        settingText = true
+        val text = if (suggestSelected >= 0) {
+            suggestItems[suggestSelected].text
+        } else suggestTyped
+        binding.etUrl.setText(text)
+        binding.etUrl.setSelection(text.length)
+        settingText = false
+        inlineCompletion = ""
     }
 
     private fun hideSuggest() {
         suggestRunnable?.let { suggestHandler.removeCallbacks(it) }
+        suggestRunnable = null
+        suggestToken++
+        suggestItems = emptyList()
+        suggestRows = emptyList()
+        suggestSelected = -1
         binding.suggestBox.removeAllViews()
         binding.suggestBox.visibility = View.GONE
-        suggestToken++
+        val fieldText = binding.etUrl.text
+        val gs = fieldText?.getSpanStart(ghostSpan) ?: -1
+        if (gs >= 0 && fieldText != null) {
+            settingText = true
+            binding.etUrl.setText(fieldText.substring(0, gs))
+            binding.etUrl.setSelection(gs)
+            settingText = false
+        }
+        inlineCompletion = ""
     }
 
     // ------------------------------------------------------------------ pengaturan
@@ -2321,6 +2446,7 @@ open class MainActivity : Activity() {
                 applyDark()
                 refreshToolbar()
                 reloadDashboardIfVisible()
+                UpdateBanner.redraw(this)
                 showSettings() // gambar ulang sheet dengan warna baru
             },
             onWebTheme = { mode ->
@@ -2330,7 +2456,10 @@ open class MainActivity : Activity() {
             },
             onBookmarks = { dismissSheet(); showBookmarksDialog() },
             onAutofill = { dismissSheet(); openAutofillSettings() },
-            onUpdate = { dismissSheet(); UpdateKit.check(this, manual = true) },
+            onUpdate = {
+                dismissSheet()
+                UpdateKit.check(this, manual = true) { info -> UpdateBanner.show(this, info) }
+            },
             onSecurity = { dismissSheet(); sec?.settings { applyDark(); refreshToolbar() } },
             onPanicButton = { on ->
                 store.panicButton = on
@@ -2348,8 +2477,6 @@ open class MainActivity : Activity() {
                 showSettings()
             },
             onTestPanic = { dismissSheet(); panic() },
-            onBackup = { startBackup() },
-            onRestore = { startRestore() },
             onClearData = { dismissSheet(); confirmClearData() },
             onAbout = { dismissSheet(); showAbout() },
             onOpenWebViewStore = { dismissSheet(); openWebViewStore() }

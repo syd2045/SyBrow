@@ -52,6 +52,30 @@ class Store(context: Context) {
         get() = sp.getBoolean(KEY_ADBLOCK, true)
         set(v) = sp.edit().putBoolean(KEY_ADBLOCK, v).apply()
 
+    /** Pengecualian blokir iklan per situs (mis. situs login/captcha yang rewel). */
+    private val adBlockExceptions: MutableSet<String> = run {
+        val out = LinkedHashSet<String>()
+        try {
+            val arr = JSONArray(sp.getString(KEY_ADBLOCK_SITES, "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                arr.optString(i).ifBlank { null }?.let { out.add(it.lowercase()) }
+            }
+        } catch (_: Exception) {
+        }
+        out
+    }
+
+    fun isAdBlockDisabled(host: String): Boolean =
+        host.lowercase().removePrefix("www.") in adBlockExceptions
+
+    fun setAdBlockDisabled(host: String, disabled: Boolean) {
+        val key = host.lowercase().removePrefix("www.")
+        if (disabled) adBlockExceptions.add(key) else adBlockExceptions.remove(key)
+        val arr = JSONArray()
+        adBlockExceptions.forEach { arr.put(it) }
+        sp.edit().putString(KEY_ADBLOCK_SITES, arr.toString()).apply()
+    }
+
     var textZoom: Int
         get() = sp.getInt(KEY_TEXT_ZOOM, 100)
         set(v) = sp.edit().putInt(KEY_TEXT_ZOOM, v).apply()
@@ -194,6 +218,7 @@ class Store(context: Context) {
             else -> isSystemDark(context)
         }
         private const val KEY_ADBLOCK = "adblock"
+        private const val KEY_ADBLOCK_SITES = "adblock_sites"
         private const val KEY_TEXT_ZOOM = "textZoom"
         private const val KEY_PANIC_BTN = "panicButton"
         private const val KEY_DECOY = "decoy"

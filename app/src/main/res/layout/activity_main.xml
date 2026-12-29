@@ -203,6 +203,17 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Banner pembaruan: kartu mengambang di bawah bilah alamat -->
+    <FrameLayout
+        android:id="@+id/updateBannerHost"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginTop="66dp"
+        android:elevation="12dp"
+        android:visibility="gone" />
+
     <!-- Saran omnibox: muncul di bawah bilah alamat, menimpa konten -->
     <LinearLayout
         android:id="@+id/suggestBox"

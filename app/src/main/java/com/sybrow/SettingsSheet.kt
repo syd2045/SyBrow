@@ -16,8 +16,8 @@ internal object SettingsSheet {
         val engineName: () -> String,
         val textZoom: () -> Int,
         val adblock: () -> Boolean,
-        val darkWeb: () -> Boolean,
-        val dark: () -> Boolean,
+        val appTheme: () -> Int,
+        val webTheme: () -> Int,
         val panicButton: () -> Boolean,
         val decoy: () -> Boolean,
         val hasPanicPin: () -> Boolean,
@@ -27,8 +27,8 @@ internal object SettingsSheet {
         val onEngine: () -> Unit,
         val onTextZoom: () -> Unit,
         val onAdblock: (Boolean) -> Unit,
-        val onDarkWeb: (Boolean) -> Unit,
-        val onDark: (Boolean) -> Unit,
+        val onAppTheme: (Int) -> Unit,
+        val onWebTheme: (Int) -> Unit,
         val onBookmarks: () -> Unit,
         val onAutofill: () -> Unit,
         val onUpdate: () -> Unit,
@@ -140,15 +140,15 @@ internal object SettingsSheet {
             switchChecked = a.adblock(), onSwitch = a.onAdblock
         ))
         look.addView(SheetUi.divider(ctx, c))
-        look.addView(SheetUi.settingRow(
-            ctx, c, "Mode gelap situs", R.drawable.ic_moon,
-            switchChecked = a.darkWeb(), onSwitch = a.onDarkWeb
+        look.addView(SheetUi.choiceRow(
+            ctx, c, "Tema situs", R.drawable.ic_moon,
+            Store.themeNames, a.webTheme(), a.onWebTheme
         ))
         if (!a.isPrivate()) {
             look.addView(SheetUi.divider(ctx, c))
-            look.addView(SheetUi.settingRow(
-                ctx, c, "Tema gelap", R.drawable.ic_palette,
-                switchChecked = a.dark(), onSwitch = a.onDark
+            look.addView(SheetUi.choiceRow(
+                ctx, c, "Tema aplikasi", R.drawable.ic_palette,
+                Store.themeNames, a.appTheme(), a.onAppTheme
             ))
         }
         box.addView(look)

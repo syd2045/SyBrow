@@ -21,7 +21,8 @@ berganti otomatis, situs sering dikunjungi, bookmark, dan riwayat.
 - Omnibox dengan saran dari riwayat, bookmark, dan DuckDuckGo, dilengkapi tombol salin tautan
 - Pull-to-refresh, cari di halaman, mode desktop, unggah dan unduh file, serta Picture-in-Picture otomatis
 - Blokir iklan berbasis daftar host yang tertanam di kode
-- Menu cepat bergrid dan pengaturan bertab dengan sakelar langsung (mesin pencari, ukuran teks, tema, dan privasi)
+- Menu cepat bergrid dan pengaturan bertab dengan sakelar langsung (mesin pencari, ukuran teks, blokir iklan, dan privasi)
+- Tema aplikasi dan tema situs diatur terpisah: Sesuai sistem, Terang, atau Gelap; mengikuti perubahan tema sistem secara langsung
 - Kunci aplikasi opsional (PIN / biometrik), tombol panik, dan layar samar
 - Pembaruan dalam aplikasi dari GitHub Releases
 

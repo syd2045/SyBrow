@@ -260,6 +260,63 @@ internal object SheetUi {
         return row
     }
 
+    /** Baris pilihan tiga opsi (mis. Sesuai sistem / Terang / Gelap). */
+    fun choiceRow(
+        ctx: Context,
+        c: Palette,
+        label: String,
+        iconRes: Int,
+        options: Array<String>,
+        selected: Int,
+        onSelect: (Int) -> Unit
+    ): LinearLayout {
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(ctx, 10))
+        }
+        val top = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(ctx, 14), dp(ctx, 11), dp(ctx, 14), dp(ctx, 6))
+        }
+        top.addView(icon(ctx, iconRes, c.icon, 20))
+        top.addView(TextView(ctx).apply {
+            this.text = label
+            textSize = 14.5f
+            setTextColor(c.fg)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        box.addView(top, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        val seg = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = roundBg(c.omnibox, dp(ctx, 10).toFloat())
+            setPadding(dp(ctx, 3), dp(ctx, 3), dp(ctx, 3), dp(ctx, 3))
+            val lp = LinearLayout.LayoutParams(MATCH, WRAP)
+            lp.leftMargin = dp(ctx, 14)
+            lp.rightMargin = dp(ctx, 14)
+            layoutParams = lp
+        }
+        options.forEachIndexed { i, opt ->
+            val on = i == selected
+            seg.addView(TextView(ctx).apply {
+                text = opt
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setPadding(dp(ctx, 4), dp(ctx, 7), dp(ctx, 4), dp(ctx, 7))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                background = if (on) roundBg(c.accent, dp(ctx, 8).toFloat()) else ripple(c.line)
+                setTextColor(if (on) c.onAccent else c.muted)
+                typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setOnClickListener { onSelect(i) }
+            }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        }
+        box.addView(seg)
+        return box
+    }
+
     private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
     private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 }

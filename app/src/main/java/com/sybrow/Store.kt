@@ -2,6 +2,7 @@ package com.sybrow
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,13 +33,20 @@ class Store(context: Context) {
         get() = sp.getInt(KEY_ENGINE, 0)
         set(v) = sp.edit().putInt(KEY_ENGINE, v).apply()
 
-    var dark: Boolean
-        get() = sp.getBoolean(KEY_DARK, false)
-        set(v) = sp.edit().putBoolean(KEY_DARK, v).apply()
+    /** Tema antarmuka aplikasi: THEME_AUTO, THEME_LIGHT, atau THEME_DARK. */
+    var appTheme: Int
+        get() = sp.getInt(KEY_APP_THEME, legacyTheme(KEY_DARK))
+        set(v) = sp.edit().putInt(KEY_APP_THEME, v).apply()
 
-    var darkWeb: Boolean
-        get() = sp.getBoolean(KEY_DARK_WEB, false)
-        set(v) = sp.edit().putBoolean(KEY_DARK_WEB, v).apply()
+    /** Tema halaman web: THEME_AUTO, THEME_LIGHT, atau THEME_DARK. */
+    var webTheme: Int
+        get() = sp.getInt(KEY_WEB_THEME, legacyTheme(KEY_DARK_WEB))
+        set(v) = sp.edit().putInt(KEY_WEB_THEME, v).apply()
+
+    private fun legacyTheme(key: String): Int =
+        if (sp.contains(key)) {
+            if (sp.getBoolean(key, false)) THEME_DARK else THEME_LIGHT
+        } else THEME_AUTO
 
     var adblock: Boolean
         get() = sp.getBoolean(KEY_ADBLOCK, true)
@@ -168,6 +176,23 @@ class Store(context: Context) {
         private const val KEY_ENGINE = "engine"
         private const val KEY_DARK = "dark"
         private const val KEY_DARK_WEB = "darkWeb"
+        private const val KEY_APP_THEME = "appTheme"
+        private const val KEY_WEB_THEME = "webTheme"
+
+        const val THEME_AUTO = 0
+        const val THEME_LIGHT = 1
+        const val THEME_DARK = 2
+        val themeNames = arrayOf("Sesuai sistem", "Terang", "Gelap")
+
+        fun isSystemDark(context: Context): Boolean =
+            context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+                Configuration.UI_MODE_NIGHT_YES
+
+        fun resolveTheme(mode: Int, context: Context): Boolean = when (mode) {
+            THEME_DARK -> true
+            THEME_LIGHT -> false
+            else -> isSystemDark(context)
+        }
         private const val KEY_ADBLOCK = "adblock"
         private const val KEY_TEXT_ZOOM = "textZoom"
         private const val KEY_PANIC_BTN = "panicButton"

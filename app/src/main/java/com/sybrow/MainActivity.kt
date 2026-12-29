@@ -153,7 +153,11 @@ open class MainActivity : Activity() {
     private fun privMode(): Boolean = isPrivMode()
 
     /** Jendela privat selalu gelap supaya seluruh UI-nya seragam. */
-    private fun isDark(): Boolean = privMode() || store.dark
+    private fun isDark(): Boolean = privMode() || Store.resolveTheme(store.appTheme, this)
+
+    private fun isWebDark(): Boolean = Store.resolveTheme(store.webTheme, this)
+
+    private var lastUiNight = false
 
     private fun c(): Palette = Palette.of(isDark())
 
@@ -166,6 +170,7 @@ open class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         store = Store(this)
         WallpaperKit.init(this)
+        lastUiNight = Store.isSystemDark(this)
         setTheme(themeFor(isDark()))
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -236,9 +241,30 @@ open class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        syncSystemThemeIfChanged()
         currentTab()?.webView?.onResume()
         sec?.onResume()
         sec?.externalOpen = fileCallback != null
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        syncSystemThemeIfChanged()
+    }
+
+    /** Ikut perubahan tema sistem saat salah satu tema memakai opsi "Sesuai sistem". */
+    private fun syncSystemThemeIfChanged() {
+        val night = Store.isSystemDark(this)
+        if (night == lastUiNight) return
+        lastUiNight = night
+        if (store.appTheme == Store.THEME_AUTO) {
+            setTheme(themeFor(isDark()))
+            applyDark()
+            refreshToolbar()
+            reloadDashboardIfVisible()
+            if (sheetPopup?.isShowing == true) dismissSheet()
+        }
+        if (store.webTheme == Store.THEME_AUTO) rebuildTabsForWebPrefs()
     }
 
     override fun onPause() {
@@ -679,7 +705,7 @@ open class MainActivity : Activity() {
         // Algorithmic darkening (membalik warna halaman) hanya ada di API 33+.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
-                wv.settings.isAlgorithmicDarkeningAllowed = store.darkWeb
+                wv.settings.isAlgorithmicDarkeningAllowed = isWebDark()
             } catch (_: Exception) {
             }
         }
@@ -687,9 +713,9 @@ open class MainActivity : Activity() {
 
     /**
      * WebView membaca prefers-color-scheme dari tema konteksnya, bukan dari warna
-     * toolbar. Situs hanya diberi tema gelap bila "Mode gelap situs" aktif.
+     * toolbar. Tema situs mengikuti pilihan pengguna atau sistem.
      */
-    private fun webContext(): Context = ContextThemeWrapper(this, themeFor(store.darkWeb))
+    private fun webContext(): Context = ContextThemeWrapper(this, themeFor(isWebDark()))
 
     private fun applyWebPrefsAll() = tabs.forEach { applyWebPrefs(it.webView) }
 
@@ -2161,8 +2187,8 @@ open class MainActivity : Activity() {
             engineName = { Store.engineNames.getOrElse(store.engine) { "Google" } },
             textZoom = { store.textZoom },
             adblock = { store.adblock },
-            darkWeb = { store.darkWeb },
-            dark = { store.dark },
+            appTheme = { store.appTheme },
+            webTheme = { store.webTheme },
             panicButton = { store.panicButton },
             decoy = { store.decoy },
             hasPanicPin = { sec?.hasPanicPin() == true },
@@ -2175,17 +2201,19 @@ open class MainActivity : Activity() {
                 store.adblock = on
                 toast("Blokir iklan: ${if (on) "Aktif" else "Nonaktif"}")
             },
-            onDarkWeb = { on ->
-                store.darkWeb = on
-                rebuildTabsForWebPrefs()
-            },
-            onDark = { on ->
-                store.dark = on
+            onAppTheme = { mode ->
+                store.appTheme = mode
+                lastUiNight = Store.isSystemDark(this)
                 setTheme(themeFor(isDark()))
                 applyDark()
                 refreshToolbar()
                 reloadDashboardIfVisible()
                 showSettings() // gambar ulang sheet dengan warna baru
+            },
+            onWebTheme = { mode ->
+                store.webTheme = mode
+                rebuildTabsForWebPrefs()
+                showSettings() // perbarui pilihan yang tersorot
             },
             onBookmarks = { dismissSheet(); showBookmarksDialog() },
             onAutofill = { dismissSheet(); openAutofillSettings() },

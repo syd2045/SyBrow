@@ -200,7 +200,7 @@ class SecurityKit(private val activity: Activity) {
     fun showLock() {
         if (!hasPin || overlay != null || activity.isFinishing) return
         onLock()
-        val p = Palette.of(Store(activity).dark)
+        val p = Palette.of(Store.resolveTheme(Store(activity).appTheme, activity))
         val root = FrameLayout(activity).apply {
             isClickable = true
             setBackgroundColor(p.toolbar)

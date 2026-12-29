@@ -67,6 +67,9 @@ import com.sybrow.databinding.ActivityMainBinding
 import org.json.JSONArray
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.net.URL
 import java.net.URLEncoder
 import kotlin.concurrent.thread
@@ -107,6 +110,8 @@ private const val DESKTOP_UA =
 private const val RC_FILE = 41
 private const val RC_STORAGE = 42
 private const val RC_SITE_PERM = 45
+private const val RC_BACKUP = 51
+private const val RC_RESTORE = 52
 private const val RC_LOCATION = 46
 private const val ERROR_TITLE = "Halaman tidak dapat dijangkau"
 
@@ -124,6 +129,7 @@ open class MainActivity : Activity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var backupPickerOpen = false
     private var pendingDownload: PendingDownload? = null
     private var pendingSiteRequest: PermissionRequest? = null
     private var pendingGeo: Pair<String?, GeolocationPermissions.Callback>? = null
@@ -244,7 +250,7 @@ open class MainActivity : Activity() {
         syncSystemThemeIfChanged()
         currentTab()?.webView?.onResume()
         sec?.onResume()
-        sec?.externalOpen = fileCallback != null
+        sec?.externalOpen = fileCallback != null || backupPickerOpen
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -365,7 +371,114 @@ open class MainActivity : Activity() {
             }
             fileCallback?.onReceiveValue(uris)
             fileCallback = null
+        } else if (requestCode == RC_BACKUP || requestCode == RC_RESTORE) {
+            backupPickerOpen = false
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (requestCode == RC_BACKUP) {
+                if (uri != null) runBackup(uri)
+            } else if (uri != null) {
+                confirmRestore(uri)
+            }
         }
+    }
+
+    private fun startBackup() {
+        dismissSheet()
+        val picker = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, BackupKit.suggestedName())
+        }
+        try {
+            backupPickerOpen = true
+            startActivityForResult(picker, RC_BACKUP)
+        } catch (_: Exception) {
+            backupPickerOpen = false
+            toast("Tidak bisa membuka pemilih berkas")
+        }
+    }
+
+    private fun runBackup(uri: Uri) {
+        thread {
+            try {
+                BackupKit.write(this, uri)
+                runOnUiThread { toast("Cadangan tersimpan") }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Gagal mencadangkan: ${e.message ?: "periksa penyimpanan"}") }
+            }
+        }
+    }
+
+    private fun startRestore() {
+        dismissSheet()
+        showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("Pulihkan dari cadangan")
+                .setMessage(
+                    "Bookmark, riwayat, tab, pengaturan, PIN, dan cookie login akan " +
+                        "ditimpa dari berkas cadangan. Lanjutkan?"
+                )
+                .setPositiveButton("Pilih berkas") { _, _ ->
+                    val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/json"
+                    }
+                    try {
+                        backupPickerOpen = true
+                        startActivityForResult(picker, RC_RESTORE)
+                    } catch (_: Exception) {
+                        backupPickerOpen = false
+                        toast("Tidak bisa membuka pemilih berkas")
+                    }
+                }
+                .setNegativeButton("Batal", null)
+        )
+    }
+
+    private fun confirmRestore(uri: Uri) {
+        showDialog(
+            AlertDialog.Builder(this)
+                .setTitle("Timpa data saat ini?")
+                .setMessage("Data dan sesi login saat ini akan diganti isi berkas cadangan.")
+                .setPositiveButton("Pulihkan") { _, _ -> runRestore(uri) }
+                .setNegativeButton("Batal", null)
+        )
+    }
+
+    private fun runRestore(uri: Uri) {
+        thread {
+            try {
+                val data = BackupKit.read(this, uri)
+                BackupKit.restore(this, data)
+                runOnUiThread { applyRestoredState() }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Gagal memulihkan: ${e.message ?: "berkas tidak valid"}") }
+            }
+        }
+    }
+
+    private fun applyRestoredState() {
+        store = Store(this)
+        sec?.reloadPrefs()
+        lastUiNight = Store.isSystemDark(this)
+        setTheme(themeFor(isDark()))
+        applyDark()
+
+        val (urls, active) = if (privMode()) emptyList<String>() to 0 else store.loadTabs()
+        binding.webContainer.removeAllViews()
+        tabs.forEach { try { it.webView.destroy() } catch (_: Exception) {} }
+        tabs.clear()
+        activeTabIndex = -1
+        if (urls.isEmpty()) {
+            newTab(HOME_URL, isPrivate = privMode(), select = true)
+        } else {
+            urls.forEach { newTab(it, isPrivate = privMode(), select = false) }
+            switchToTab(active.coerceIn(0, tabs.lastIndex))
+        }
+        refreshToolbar()
+        reloadDashboardIfVisible()
+        dismissSheet()
+        toast("Data berhasil dipulihkan")
     }
 
     override fun onRequestPermissionsResult(
@@ -2235,6 +2348,8 @@ open class MainActivity : Activity() {
                 showSettings()
             },
             onTestPanic = { dismissSheet(); panic() },
+            onBackup = { startBackup() },
+            onRestore = { startRestore() },
             onClearData = { dismissSheet(); confirmClearData() },
             onAbout = { dismissSheet(); showAbout() },
             onOpenWebViewStore = { dismissSheet(); openWebViewStore() }

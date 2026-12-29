@@ -51,6 +51,12 @@ class SecurityKit(private val activity: Activity) {
 
     val isLocked: Boolean get() = overlay != null
 
+    /** Muat ulang status PIN/percobakan setelah pemulihan cadangan. */
+    fun reloadPrefs() {
+        fails = sp.getInt(KEY_FAILS, 0)
+        lockedUntil = sp.getLong(KEY_LOCKED_UNTIL, 0L)
+    }
+
     val hasPin: Boolean get() = sp.getString(KEY_PIN_HASH, null) != null
 
     var graceMs: Long

@@ -24,6 +24,7 @@ berganti otomatis, situs sering dikunjungi, bookmark, dan riwayat.
 - Menu cepat bergrid dan pengaturan bertab dengan sakelar langsung (mesin pencari, ukuran teks, blokir iklan, dan privasi)
 - Tema aplikasi dan tema situs diatur terpisah: Sesuai sistem, Terang, atau Gelap; mengikuti perubahan tema sistem secara langsung
 - Kunci aplikasi opsional (PIN / biometrik), tombol panik, dan layar samar
+- Cadangan dan pemulihan data ke berkas JSON, termasuk bookmark, riwayat, tab, pengaturan, PIN, dan cookie login (storage WebView selain cookie tidak ikut tercadangkan)
 - Pembaruan dalam aplikasi dari GitHub Releases
 
 Fitur pemindaian QR dan beberapa utilitas yang jarang dipakai sengaja tidak

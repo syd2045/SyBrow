@@ -38,6 +38,8 @@ internal object SettingsSheet {
         val onPanicPin: () -> Unit,
         val onClearPanicPin: () -> Unit,
         val onTestPanic: () -> Unit,
+        val onBackup: () -> Unit,
+        val onRestore: () -> Unit,
         val onClearData: () -> Unit,
         val onAbout: () -> Unit,
         val onOpenWebViewStore: () -> Unit
@@ -221,10 +223,25 @@ internal object SettingsSheet {
         box.addView(SheetUi.sectionLabel(ctx, c, "DATA"))
         val data = SheetUi.card(ctx, c)
         data.addView(SheetUi.settingRow(
+            ctx, c, "Cadangkan data", R.drawable.ic_download,
+            chevron = true, onClick = a.onBackup
+        ))
+        data.addView(SheetUi.divider(ctx, c))
+        data.addView(SheetUi.settingRow(
+            ctx, c, "Pulihkan dari berkas", R.drawable.ic_update,
+            chevron = true, onClick = a.onRestore
+        ))
+        data.addView(SheetUi.divider(ctx, c))
+        data.addView(SheetUi.settingRow(
             ctx, c, "Hapus data penjelajahan", R.drawable.ic_trash,
             danger = true, chevron = true, onClick = a.onClearData
         ))
         box.addView(data)
+        box.addView(SheetUi.note(
+            ctx, c,
+            "Cadangan memuat bookmark, riwayat, tab, pengaturan, PIN, dan cookie login. " +
+                "Situs yang menyimpan sesi di localStorage tidak ikut dipulihkan."
+        ))
     }
 
     private fun renderTentang(

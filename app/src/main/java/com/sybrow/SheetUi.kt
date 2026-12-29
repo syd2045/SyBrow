@@ -260,6 +260,13 @@ internal object SheetUi {
         return row
     }
 
+    fun note(ctx: Context, c: Palette, text: String): TextView = TextView(ctx).apply {
+        this.text = text
+        textSize = 11.5f
+        setTextColor(c.muted)
+        setPadding(dp(ctx, 20), dp(ctx, 2), dp(ctx, 20), dp(ctx, 10))
+    }
+
     /** Baris pilihan tiga opsi (mis. Sesuai sistem / Terang / Gelap). */
     fun choiceRow(
         ctx: Context,
